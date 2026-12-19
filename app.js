@@ -1,10 +1,11 @@
 // ══════════════════════════════════════════
 // 앱 버전
 // ══════════════════════════════════════════
-const APP_VERSION = "3.25.2";
+const APP_VERSION = "3.25.3";
 const APP_VER     = APP_VERSION; // sw.js APP_VER와 같은 표기 (호환용)
 const APP_BUILD   = "2026.12.19";
 const APP_CHANGELOG = [
+  "v3.25.3 — 그룹 피드 동기 수정·삭제: 공유한 날 감사일기를 고치거나 지우면 그룹 피드의 내 글도 함께 수정·삭제",
   "v3.25.2 — 전체 코드 검수: 기록 수정 덮어쓰기·공유 후 저장 불가·기도노트 유실·글꼴 차단·날짜 변경 등 버그 수정",
   "v3.25.1 — 헤더 ✦ 버튼을 🎨 꾸미기 모달 안으로 통합: '✨ 오늘 기분·기록에 맞는 테마 추천받기'",
   "v3.25.1 — 날짜·연속뱃지·꾸미기·설정·프로필을 한 흐름으로 정리해 헤더 빈칸 제거 (좁은 화면 2줄 / 넓은 화면 1줄)",
@@ -275,6 +276,7 @@ async function processSyncQueue() {
       try {
         const ref = db.ref(item.path);
         if (item.op === "remove") await ref.remove();
+        else if (item.op === "update") await ref.update(item.payload); // 피드 글 수정 — 기존 필드·리액션 보존
         else await ref.set(item.payload);
       } catch(e) {
         remaining.push(item);
@@ -1630,6 +1632,8 @@ function histEditMood(dateKey, moodLabel) {
   h[dateKey].updatedAt = Date.now(); // ✅ 수정: updatedAt 갱신
   saveHistory(h);
   syncDayToCloud(dateKey, h[dateKey]); // ✅ 수정: 클라우드 동기화
+  // ✦ 그룹에 공유한 날이면 피드 글의 기분도 함께 수정
+  diaryToastWithFeed("기분을 바꿨어요 ✦", syncFeedFromDiary(dateKey, h[dateKey], { moodOnly: true }));
   if (dateKey === todayKey()) restoreTodayState(); // 작성 탭이 예전 값으로 덮어쓰지 않게
   // 버튼 UI만 갱신
   document.querySelectorAll(".mood-btn").forEach(btn => {
@@ -1650,10 +1654,13 @@ function saveHistEdit(dateKey) {
   h[dateKey].updatedAt = Date.now(); // ✅ 수정: updatedAt 갱신
   saveHistory(h);
   syncDayToCloud(dateKey, h[dateKey]); // ✅ 수정: 클라우드 동기화
+  // ✦ 그룹에 공유한 날이면 피드의 내 글도 같은 내용으로 수정
+  const feedSync = syncFeedFromDiary(dateKey, h[dateKey]);
   if (dateKey === todayKey()) restoreTodayState(); // 작성 탭이 예전 값으로 덮어쓰지 않게
   updateStreak();
   histEditMode = false;
   showToast("수정했어요 ✦");
+  diaryToastWithFeed("수정했어요 ✦", feedSync);
   render();
 }
 
@@ -2010,6 +2017,8 @@ function saveToday() {
 
   // ☁ 클라우드 동기화
   syncDayToCloud(todayKey(), h[todayKey()]);
+  // ✦ 그룹에 공유한 날이면 피드의 내 글도 같은 내용으로 수정 (응답이 오면 토스트에 함께 알림)
+  const feedSync = syncFeedFromDiary(todayKey(), h[todayKey()]);
   notifyTodayRecorded(todayKey()); // SW 백그라운드 알림이 '오늘 기록함'을 알 수 있게 날짜 메타 전달
   // 버튼 상태는 updateActionBtn()에서 통합 처리
 
@@ -2023,8 +2032,10 @@ function saveToday() {
     const cStage = getCurrentStage(cState);
     const doneCount = (cState.checkins||[]).length;
     showToast(`저장됨 ✦  챌린지 ${doneCount}/${cStage.days}일 체크!`);
+    diaryToastWithFeed(`저장됨 ✦  챌린지 ${doneCount}/${cStage.days}일 체크!`, feedSync);
   } else {
     showToast("저장했어요 ✦");
+    diaryToastWithFeed("저장했어요 ✦", feedSync);
   }
 }
 
@@ -2095,6 +2106,7 @@ async function confirmLeaveGroup() {
     if (feedChangedListener && feedRef) { feedRef.off("child_changed", feedChangedListener); feedChangedListener = null; }
     userRef = null; prayerRef = null;
     localStorage.removeItem("grateful-shared");
+    localStorage.removeItem(SHARED_FEED_KEYS_KEY);
     sharedToday = false;
     feedEntries = [];
 
@@ -3712,6 +3724,206 @@ function addSharedKey(dateKey) {
     localStorage.setItem("grateful-shared", JSON.stringify(keys));
   }
 }
+function removeSharedKey(dateKey) {
+  const keys = getSharedKeys();
+  if (keys.includes(dateKey)) {
+    localStorage.setItem("grateful-shared", JSON.stringify(keys.filter(k => k !== dateKey)));
+  }
+}
+
+// ══════════════════════════════════════════
+// 그룹 피드 동기 수정·삭제 — 날짜 ↔ 내 피드 글 키(feedKey)
+// 공유할 때 feedRef.push()가 돌려준 key를 날짜별로 저장해 두었다가,
+// 그 날 일기를 고치거나 지우면 같은 피드 글도 함께 고치거나 지운다.
+// ══════════════════════════════════════════
+const SHARED_FEED_KEYS_KEY = "grateful-shared-keys"; // { "YYYY-MM-DD": "feedKey" }
+
+function getSharedFeedKeys() {
+  try {
+    const m = JSON.parse(localStorage.getItem(SHARED_FEED_KEYS_KEY) || "{}");
+    return (m && typeof m === "object" && !Array.isArray(m)) ? m : {};
+  } catch { return {}; }
+}
+function saveSharedFeedKeys(m) {
+  try { localStorage.setItem(SHARED_FEED_KEYS_KEY, JSON.stringify(m)); } catch (_) {}
+}
+function getSharedFeedKey(dateKey) { return getSharedFeedKeys()[dateKey] || ""; }
+function setSharedFeedKey(dateKey, feedKey) {
+  if (!dateKey || !feedKey) return;
+  const m = getSharedFeedKeys();
+  if (m[dateKey] === feedKey) return;
+  m[dateKey] = feedKey;
+  saveSharedFeedKeys(m);
+}
+function removeSharedFeedKey(dateKey) {
+  const m = getSharedFeedKeys();
+  if (Object.prototype.hasOwnProperty.call(m, dateKey)) { delete m[dateKey]; saveSharedFeedKeys(m); }
+}
+
+// 이 피드 항목이 내 글인지 — 익명 공유도 origNick에는 늘 내 실명이 남는다
+function isMyFeedEntry(e, myNick) {
+  if (!e || !myNick) return false;
+  return e.origNick === myNick || (!e.anon && e.nickname === myNick);
+}
+
+// 메모리의 피드 목록에서 그 날짜의 내 글 중 가장 최근 것
+function findMyFeedKeyInMemory(dateKey, myNick) {
+  const cands = (feedEntries || []).filter(e => e && e.id && e.date === dateKey && isMyFeedEntry(e, myNick));
+  if (!cands.length) return "";
+  cands.sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+  return cands[0].id;
+}
+
+// 서버에서 그 날짜(timestamp 색인 범위)의 내 글을 찾는다 — 예전 버전에서 공유해 feedKey를 모를 때
+async function findMyFeedKeyOnServer(dateKey, myNick) {
+  if (!feedRef) return "";
+  try {
+    const start = new Date(dateKey + "T00:00:00").getTime();
+    const end   = start + 86400000 - 1;
+    const snap  = await feedRef.orderByChild("timestamp").startAt(start).endAt(end).once("value");
+    let best = "", bestTs = -1;
+    snap.forEach(child => {
+      const v = child.val() || {};
+      const ts = v.timestamp || 0;
+      if (v.date === dateKey && isMyFeedEntry(v, myNick) && ts >= bestTs) { bestTs = ts; best = child.key; }
+    });
+    return best;
+  } catch (err) {
+    console.warn("피드 글 찾기 실패:", err);
+    return "";
+  }
+}
+
+// 날짜에 연결된 내 피드 글 키 — 저장된 키 → 메모리 → 서버 순으로 찾고, 찾으면 저장해 둔다
+async function resolveFeedKeyForDate(dateKey) {
+  const myNick = getNickname();
+  if (!dateKey || !myNick) return "";
+  const known = getSharedFeedKey(dateKey);
+  if (known) return known;
+  let key = findMyFeedKeyInMemory(dateKey, myNick);
+  if (!key) key = await findMyFeedKeyOnServer(dateKey, myNick);
+  if (key) setSharedFeedKey(dateKey, key);
+  return key;
+}
+
+// 일기 저장/수정 → 공유한 날이면 그룹 피드의 내 글도 같은 내용으로 고친다
+async function syncFeedFromDiary(dateKey, entry, opts) {
+  const o = opts || {};
+  try {
+    if (!dateKey || !entry) return { status: "none" };
+    if (!getNickname()) return { status: "none" };
+    // 그룹에 공유한 적 있는 날짜만 (예전 버전에서 공유한 날도 grateful-shared에 남아 있다)
+    if (!getSharedKeys().includes(dateKey) && !getSharedFeedKey(dateKey)) return { status: "none" };
+
+    const items = (entry.gratitude || []).map(g => (g || "").trim()).filter(Boolean);
+    if (!items.length && !o.moodOnly) return { status: "none" }; // 감사 항목이 없으면 피드 글을 비우지 않는다
+
+    const feedKey = await resolveFeedKeyForDate(dateKey);
+    if (!feedKey) return { status: "none" };
+
+    const payload = {};
+    if (!o.moodOnly) {
+      payload.gratitude = items;
+      payload.note      = entry.note || "";
+      payload.tags      = normalizeTags(entry.tags); // 카테고리(태그)
+    }
+    payload.mood      = entry.mood ?? null;
+    payload.updatedAt = Date.now();
+
+    // 다른 기기에서 이미 지운 피드 글이면 update()가 일부 필드만 있는 유령 글을 만들 수 있으니 확인 후 그만둔다
+    if (firebaseReady && feedRef) {
+      try {
+        const snap = await feedRef.child(feedKey).once("value");
+        if (snap && typeof snap.exists === "function" && !snap.exists()) {
+          removeSharedFeedKey(dateKey);
+          removeSharedKey(dateKey);
+          if (dateKey === todayKey()) { sharedToday = false; updateShareBtn(); }
+          return { status: "gone", feedKey };
+        }
+      } catch (_) { /* 확인 실패 시 그대로 진행 */ }
+    }
+
+    const path = "grateful-feed/" + feedKey;
+    if (!firebaseReady || !feedRef) {
+      enqueueSync(path, payload, "update"); // 오프라인이면 재시도 큐에 (전체 set이 아닌 update — 남의 글/리액션 보존)
+      return { status: "queued", feedKey };
+    }
+    try {
+      await feedRef.child(feedKey).update(payload);
+      // 리스너 응답을 기다리지 않고 메모리 목록에도 바로 반영
+      const idx = feedEntries.findIndex(e => e.id === feedKey);
+      if (idx >= 0) {
+        feedEntries[idx] = { ...feedEntries[idx], ...payload };
+        if (currentView === "feed") render();
+      }
+      return { status: "updated", feedKey };
+    } catch (err) {
+      console.warn("피드 글 수정 실패:", err);
+      if (!isPermissionError(err)) {
+        enqueueSync(path, payload, "update");
+        return { status: "queued", feedKey };
+      }
+      return { status: "failed", feedKey };
+    }
+  } catch (err) {
+    console.warn("피드 동기 수정 오류:", err);
+    return { status: "none" };
+  }
+}
+
+// 날짜별 일기를 지우면 → 그 날짜에 내가 올린 피드 글도 함께 지운다 (오프라인이면 재시도 큐에)
+async function removeFeedPostsForDate(dateKey) {
+  const myNick = getNickname();
+  const keys = new Set();
+  if (dateKey) {
+    const known = getSharedFeedKey(dateKey);
+    if (known) keys.add(known);
+    if (myNick) {
+      (feedEntries || []).forEach(e => { if (e && e.id && e.date === dateKey && isMyFeedEntry(e, myNick)) keys.add(e.id); });
+      if (keys.size === 0) {
+        const found = await resolveFeedKeyForDate(dateKey); // 예전 버전에서 공유한 날
+        if (found) keys.add(found);
+      }
+    }
+  }
+  // 이 날짜의 공유 표시는 지운다 (같은 날 다시 써서 공유할 수 있게)
+  if (dateKey) {
+    removeSharedFeedKey(dateKey);
+    removeSharedKey(dateKey);
+    if (dateKey === todayKey()) sharedToday = false;
+  }
+  const removed = [];
+  for (const key of keys) {
+    const path = "grateful-feed/" + key;
+    if (firebaseReady && feedRef) {
+      try {
+        await feedRef.child(key).remove();
+        removed.push(key);
+      } catch (err) {
+        console.warn("피드 글 삭제 실패:", err);
+        if (!isPermissionError(err)) enqueueSync(path, null, "remove");
+      }
+    } else {
+      enqueueSync(path, null, "remove");
+    }
+  }
+  if (keys.size) {
+    feedEntries = feedEntries.filter(e => !keys.has(e.id));
+    if (currentView === "feed") render();
+  }
+  return { status: removed.length ? "removed" : (keys.size ? "queued" : "none"), removed: removed };
+}
+
+// 저장/수정 토스트에 피드 반영 결과를 자연스럽게 덧붙인다
+let _diaryToastSeq = 0;
+function diaryToastWithFeed(baseMsg, promise) {
+  const seq = ++_diaryToastSeq;
+  Promise.resolve(promise).then(res => {
+    if (seq !== _diaryToastSeq || !res) return;
+    if (res.status === "updated") showToast(`${baseMsg} · 그룹 피드도 함께 수정됐어요`);
+    else if (res.status === "queued") showToast(`${baseMsg} · 그룹 피드 수정은 연결되면 반영돼요`);
+  }).catch(() => {});
+}
 
 // ══════════════════════════════════════════
 // 피드 실시간 리스너
@@ -3782,7 +3994,7 @@ function startFeedListener() {
     if (currentView === "feed") render();
   });
 
-  // 변경 감지 (리액션 등 기존 항목의 하위 데이터 갱신)
+  // 변경 감지 — 상대(또는 내 다른 기기)에서 피드 글을 고치거나 리액션하면 화면에 바로 반영
   feedChangedListener = feedRef.on("child_changed", snap => {
     const idx = feedEntries.findIndex(e => e.id === snap.key);
     if (idx === -1) return;
@@ -3875,13 +4087,16 @@ function doShareToFeed(isAnon) {
 
   if (!feedRef) { showToast("Firebase 연결 오류예요 🔥"); return; }
 
-  feedRef.push(entry)
-    .then(() => {
-      addSharedKey(today);
-      sharedToday = true;
-      showToast("그룹에 공유됐어요 🌿");
-      updateShareBtn(); // 공유 버튼 즉시 갱신
-    })
+  const pushed = feedRef.push(entry);
+  const pushedKey = (pushed && pushed.key) || "";
+  pushed.then(ref => {
+    const feedKey = (ref && ref.key) || pushedKey;
+    if (feedKey) setSharedFeedKey(today, feedKey); // 수정·삭제 때 같은 피드 글을 찾는 연결고리
+    addSharedKey(today);
+    sharedToday = true;
+    showToast("그룹에 공유됐어요 🌿");
+    updateShareBtn(); // 공유 버튼 즉시 갱신
+  })
     .catch(err => {
       console.error("공유 실패:", err);
       showToast("공유에 실패했어요. Firebase 규칙을 확인해주세요 🔥");
@@ -4120,7 +4335,8 @@ function renderFeed() {
 
       const isMe = entry.origNick === myNick || (!entry.anon && entry.nickname === myNick);
       const moodEmoji = MOOD_EMOJI[entry.mood] || "";
-      const ago = timeAgo(entry.timestamp);
+      const editedMark = entry.updatedAt && entry.timestamp && entry.updatedAt > entry.timestamp + 999 ? " · 수정됨" : "";
+      const ago = timeAgo(entry.timestamp) + editedMark;
       const initial = (entry.anon ? "익" : (entry.nickname || "?").charAt(0));
       const items = (entry.gratitude || []).map(g =>
         `<div class="feed-item-new">✦ ${escHtml(g)}</div>`).join("");
@@ -4177,6 +4393,14 @@ async function deleteFeedEntry(id) {
   try {
     await feedRef.child(id).remove();
     feedEntries = feedEntries.filter(e => e.id !== id);
+    // 이 글이 어떤 날짜의 공유 글이었는지 알면 그 날짜의 공유 표시도 정리 (다시 공유할 수 있게)
+    const map = getSharedFeedKeys();
+    const dk = Object.keys(map).find(k => map[k] === id);
+    if (dk) {
+      removeSharedFeedKey(dk);
+      removeSharedKey(dk);
+      if (dk === todayKey()) { sharedToday = false; updateShareBtn(); }
+    }
     showToast("삭제했어요.");
     render();
   } catch(err) {
@@ -4337,8 +4561,13 @@ async function confirmDeleteHistDay() {
       }
     }
 
+    // ✦ 그룹에 공유한 날이면 그룹 피드의 내 글도 함께 삭제 (오프라인이면 재시도 큐에)
+    const feedDel = await removeFeedPostsForDate(dateKey);
+
     closeDeleteDayModal();
-    showToast("감사일기를 지웠어요");
+    showToast((feedDel && feedDel.status === "removed")
+      ? "감사일기를 지웠어요 · 그룹 피드 글도 함께 지웠어요"
+      : "감사일기를 지웠어요");
     if (currentView === "history") render();
     else if (currentView === "write") updateShareBtn();
   } catch (err) {
