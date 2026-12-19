@@ -68,27 +68,35 @@ function initFirebase() {
 // Firebase SDK를 순서대로 로드한 뒤 앱 시작
 // DOMContentLoaded 이후에 실행되도록 보장
 window.addEventListener("DOMContentLoaded", () => {
-  loadScript("https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js")
-    .then(() => loadScript("https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"))
-    .then(() => { /* Firebase SDK 로드 완료 */ })
-    .catch(err => {
-      console.warn("Firebase SDK 로드 실패 (오프라인 모드로 실행):", err);
-      // 로컬 파일로 실행 시 안내 메시지 표시
-      if (location.protocol === "file:") {
-        setTimeout(() => {
-          const t = document.getElementById("toast");
-          if (t) {
-            t.textContent = "⚠️ 그룹 피드는 웹서버 배포 후 사용 가능해요";
-            t.style.whiteSpace = "normal";
-            t.style.textAlign  = "center";
-            t.style.maxWidth   = "80vw";
-            t.classList.add("show");
-            setTimeout(() => t.classList.remove("show"), 5000);
-          }
-        }, 800);
-      }
-    })
-    .finally(() => {
-      if (typeof init === "function") init();
-    });
+  const sdk = loadScript("https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js")
+    .then(() => loadScript("https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"));
+
+  sdk.catch(err => {
+    console.warn("Firebase SDK 로드 실패 (오프라인 모드로 실행):", err);
+    // 로컬 파일로 실행 시 안내 메시지 표시
+    if (location.protocol === "file:") {
+      setTimeout(() => {
+        const t = document.getElementById("toast");
+        if (t) {
+          t.textContent = "⚠️ 그룹 피드는 웹서버 배포 후 사용 가능해요";
+          t.style.whiteSpace = "normal";
+          t.style.textAlign  = "center";
+          t.style.maxWidth   = "80vw";
+          t.classList.add("show");
+          setTimeout(() => t.classList.remove("show"), 5000);
+        }
+      }, 800);
+    }
+  });
+
+  // 앱 시작은 SDK 성공/실패 어느 쪽이든 한 번만, 그리고 SDK 요청이 응답 없이 늘어지는 네트워크에서도
+  // 4초 뒤에는 먼저 시작한다 (빈 화면 방지). SDK가 늦게 도착하면 init()의 재시도 루프가 연결한다.
+  let started = false;
+  const start = () => {
+    if (started) return;
+    started = true;
+    if (typeof init === "function") init();
+  };
+  sdk.then(start, start);
+  setTimeout(start, 4000);
 });

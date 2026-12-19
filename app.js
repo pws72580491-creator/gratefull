@@ -1,10 +1,11 @@
 // ══════════════════════════════════════════
 // 앱 버전
 // ══════════════════════════════════════════
-const APP_VERSION = "3.25.1";
+const APP_VERSION = "3.25.2";
 const APP_VER     = APP_VERSION; // sw.js APP_VER와 같은 표기 (호환용)
 const APP_BUILD   = "2026.12.19";
 const APP_CHANGELOG = [
+  "v3.25.2 — 전체 코드 검수: 기록 수정 덮어쓰기·공유 후 저장 불가·기도노트 유실·글꼴 차단·날짜 변경 등 버그 수정",
   "v3.25.1 — 헤더 ✦ 버튼을 🎨 꾸미기 모달 안으로 통합: '✨ 오늘 기분·기록에 맞는 테마 추천받기'",
   "v3.25.1 — 날짜·연속뱃지·꾸미기·설정·프로필을 한 흐름으로 정리해 헤더 빈칸 제거 (좁은 화면 2줄 / 넓은 화면 1줄)",
   "상단 헤더에 ⚙️ 설정 추가 — 오프라인·비로그인에서도 리마인더·알림·PIN·백업·그룹 나가기 이용",
@@ -96,6 +97,8 @@ let prayerWeekOffset   = 0;     // 0=이번 주, -1=지난 주, ...
 let feedListener     = null;
 let feedRemovedListener = null; // child_removed 리스너 (개별 off를 위해 참조 보관)
 let feedChangedListener = null; // child_changed 리스너 (리액션 등 변경 감지, 개별 off를 위해 참조 보관)
+let feedAddedQuery   = null;    // child_added 가 등록된 query (off 는 등록한 query 에서 해야 해제된다)
+let _feedToken       = 0;       // startFeedListener 중복 호출 시 늦게 도착한 콜백을 무시하기 위한 토큰
 let feedEntries      = [];
 let feedLoading      = false;
 let sharedToday      = false;
@@ -143,7 +146,10 @@ function formatDateShort(str) {
 function getHistory() {
   try { return JSON.parse(localStorage.getItem("grateful-history") || "{}"); } catch { return {}; }
 }
-function saveHistory(h) { localStorage.setItem("grateful-history", JSON.stringify(h)); }
+function saveHistory(h) {
+  localStorage.setItem("grateful-history", JSON.stringify(h));
+  _streakCache = null; // 기록이 바뀌면 연속일 캐시는 항상 무효화 (클라우드 병합·가져오기 포함)
+}
 function getNickname()   { return localStorage.getItem("grateful-nickname") || ""; }
 function setNicknameLS(n){ localStorage.setItem("grateful-nickname", n); }
 
@@ -264,17 +270,24 @@ async function processSyncQueue() {
   if (q.length === 0) return;
   _syncQueueRunning = true;
   const remaining = [];
-  for (const item of q) {
-    try {
-      const ref = db.ref(item.path);
-      if (item.op === "remove") await ref.remove();
-      else await ref.set(item.payload);
-    } catch(e) {
-      remaining.push(item);
+  try {
+    for (const item of q) {
+      try {
+        const ref = db.ref(item.path);
+        if (item.op === "remove") await ref.remove();
+        else await ref.set(item.payload);
+      } catch(e) {
+        remaining.push(item);
+      }
     }
+    // 처리하는 동안 새로 쌓인(또는 같은 경로로 갱신된) 항목은 덮어쓰지 않고 보존한다
+    const handled = new Set(q.map(i => i.path + "|" + i.ts));
+    const added = getSyncQueue().filter(i => !handled.has(i.path + "|" + i.ts));
+    const addedPaths = new Set(added.map(i => i.path));
+    saveSyncQueue(remaining.filter(i => !addedPaths.has(i.path)).concat(added));
+  } finally {
+    _syncQueueRunning = false;
   }
-  saveSyncQueue(remaining);
-  _syncQueueRunning = false;
   if (remaining.length < q.length) {
     setSyncStatus("synced");
     if (remaining.length === 0) showToast("오프라인 중 저장한 기록을 동기화했어요 ☁️");
@@ -309,7 +322,8 @@ async function loadHistoryFromCloud() {
 
     // 오늘 클라우드 기록이 있고 아직 미저장이면 state 반영
     const today = todayKey();
-    if (merged[today] && !saved) {
+    const _untouched = state.gratitude.every(g => !g) && !state.note && !state.mood && state.tags.length === 0;
+    if (merged[today] && !saved && _untouched) { // 지금 입력 중인 내용이 있으면 덮어쓰지 않는다
       const raw = merged[today];
       state = {
         gratitude: Array.isArray(raw.gratitude) && raw.gratitude.length > 0
@@ -821,6 +835,9 @@ function saveNickname() {
   // 이름 변경 vs 신규 가입 vs 동일 이름 구분 → 토스트 1번만
   if (prevNick && prevNick !== val) {
     feedAuthorFilter = "all";
+    // 삭제 표식·기도 동기화 기록은 '이전 이름의 클라우드' 기준이므로 새 이름에서는 초기화
+    localStorage.removeItem(DELETED_KEY);
+    localStorage.removeItem(PRAYER_SEEN_KEY);
     showToast(`이름이 "${val}"(으)로 변경됐어요 ✦`);
   } else if (!prevNick) {
     showToast(`${val}님, 환영해요! 🌿`);
@@ -851,6 +868,10 @@ document.addEventListener("keydown", e => {
     closeThemePicker();
     closeSettingsModal();
     closeDeleteDayModal();
+    closeShareModal();
+    closePinSettingsModal();
+    const _co = document.getElementById("challengeOverlay");
+    if (_co) _co.remove();
     // 내 기록 수정 모드 취소
     if (histEditMode) cancelHistEdit();
   }
@@ -930,7 +951,7 @@ function init() {
         render(); // ✅ Firebase 연결 후 공유 버튼 상태 갱신
         updateShareBtn();
       }
-      if (_retryCount >= 20) clearInterval(_retryInterval); // 10초 후 포기
+      if (_retryCount >= 120) clearInterval(_retryInterval); // 60초 후 포기 (느린 네트워크에서 SDK가 늦게 도착할 수 있음)
     }, 500);
   }
 
@@ -941,23 +962,8 @@ function init() {
 
   if (!getNickname()) showNicknameModal();
 
-  const h = getHistory();
-  if (h[today]) {
-    const raw = h[today];
-    state = {
-      gratitude: Array.isArray(raw.gratitude) && raw.gratitude.length > 0
-        ? [...raw.gratitude].filter((g,i,arr) => g || i < arr.length - 1).concat([""])
-        : [""],
-      mood: raw.mood ?? null,
-      note: raw.note ?? "",
-      tags: normalizeTags(raw.tags),
-    };
-    // 최소 1개, 최대 5개 유지
-    if (state.gratitude.length === 0) state.gratitude = [""];
-    if (state.gratitude.length > 5)  state.gratitude = state.gratitude.slice(0, 5);
-    saved = true;
-  }
-    histSelectedDate = today;
+  restoreTodayState();
+  histSelectedDate = today;
   histCalYear  = new Date().getFullYear();
   histCalMonth = new Date().getMonth();
 
@@ -979,6 +985,53 @@ function init() {
   // 매일 리마인더 스케줄 (SW 없을 때 폴백)
   scheduleReminder();
 }
+
+// 오늘 날짜의 저장된 기록을 화면 상태(state)로 복원 (없으면 빈 상태)
+function restoreTodayState() {
+  const raw = getHistory()[todayKey()];
+  if (raw) {
+    state = {
+      gratitude: Array.isArray(raw.gratitude) && raw.gratitude.length > 0
+        ? [...raw.gratitude].filter((g,i,arr) => g || i < arr.length - 1).concat([""])
+        : [""],
+      mood: raw.mood ?? null,
+      note: raw.note ?? "",
+      tags: normalizeTags(raw.tags),
+    };
+    // 최소 1개, 최대 5개 유지
+    if (state.gratitude.length === 0) state.gratitude = [""];
+    if (state.gratitude.length > 5)  state.gratitude = state.gratitude.slice(0, 5);
+    saved = true;
+  } else {
+    state = { gratitude: [""], mood: null, note: "", tags: [] };
+    saved = false;
+  }
+}
+
+// 앱을 켜 둔 채 자정이 지나면 어제 내용·날짜가 그대로 남던 문제 — 포그라운드 복귀 시 날짜 갱신
+let _appDay = todayKey();
+function refreshIfDayChanged() {
+  const t = todayKey();
+  if (t === _appDay) return;
+  _appDay = t;
+  _streakCache = null;
+  // 아직 저장하지 않은 작성 중 내용이 있으면 유지(새 날짜로 저장됨), 아니면 오늘 기록으로 교체
+  const hasDraft = !saved && (state.gratitude.some(Boolean) || state.note || state.mood);
+  if (!hasDraft) restoreTodayState();
+  sharedToday = getSharedKeys().includes(t);
+  todayHints = HINT_POOL[new Date().getDay() % HINT_POOL.length];
+  histEditMode = false;
+  histSelectedDate = t;
+  histCalYear  = new Date().getFullYear();
+  histCalMonth = new Date().getMonth();
+  const hd = document.getElementById("headerDate");
+  if (hd) hd.textContent = formatDate(t);
+  updateStreak();
+  syncChallengeWithHistory();
+  render();
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshIfDayChanged(); });
+window.addEventListener("pageshow", refreshIfDayChanged);
 
 function updateStreak() {
   document.getElementById("streakBadge").textContent = `🔥 ${calcStreak()}일 연속`;
@@ -1070,6 +1123,9 @@ function updateSwipeHints() {
       const el = document.getElementById(id);
       return el && el.style.display !== "none";
     })) { tracking = false; return; }
+
+    // 챌린지 전체화면이 열려 있으면 탭 전환 금지
+    if (document.getElementById("challengeOverlay")) { tracking = false; return; }
 
     // SELECT는 완전 차단 (드롭다운 오작동 방지)
     if (e.target.tagName === "SELECT") { tracking = false; return; }
@@ -1574,6 +1630,7 @@ function histEditMood(dateKey, moodLabel) {
   h[dateKey].updatedAt = Date.now(); // ✅ 수정: updatedAt 갱신
   saveHistory(h);
   syncDayToCloud(dateKey, h[dateKey]); // ✅ 수정: 클라우드 동기화
+  if (dateKey === todayKey()) restoreTodayState(); // 작성 탭이 예전 값으로 덮어쓰지 않게
   // 버튼 UI만 갱신
   document.querySelectorAll(".mood-btn").forEach(btn => {
     btn.classList.toggle("selected", btn.querySelector(".mood-label")?.textContent === h[dateKey].mood);
@@ -1593,7 +1650,7 @@ function saveHistEdit(dateKey) {
   h[dateKey].updatedAt = Date.now(); // ✅ 수정: updatedAt 갱신
   saveHistory(h);
   syncDayToCloud(dateKey, h[dateKey]); // ✅ 수정: 클라우드 동기화
-  _streakCache = null; // 과거 기록 수정 시 연속일 캐시 무효화
+  if (dateKey === todayKey()) restoreTodayState(); // 작성 탭이 예전 값으로 덮어쓰지 않게
   updateStreak();
   histEditMode = false;
   showToast("수정했어요 ✦");
@@ -1663,6 +1720,7 @@ function shareGratitudeCard(dateKey) {
   const maxWidth = W - 160;
   ctx.fillStyle = ink;
   e.gratitude.filter(Boolean).slice(0, 5).forEach(g => {
+    if (y > H - 160) return; // 카드 아래로 넘치는 항목은 그리지 않는다
     ctx.font = "500 40px 'Noto Serif KR', serif";
     ctx.fillStyle = terra;
     ctx.fillText("✦", 70, y);
@@ -1676,7 +1734,7 @@ function shareGratitudeCard(dateKey) {
   });
 
   // 메모
-  if (e.note) {
+  if (e.note && y < H - 200) {
     y += 20;
     ctx.font = "italic 400 32px 'DM Serif Display', serif";
     ctx.fillStyle = inkSoft;
@@ -1695,15 +1753,19 @@ function shareGratitudeCard(dateKey) {
   canvas.toBlob(blob => {
     if (!blob) { showToast("이미지 생성에 실패했어요."); return; }
     const file = new File([blob], `grateful-${dateKey}.png`, { type: "image/png" });
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      navigator.share({ files: [file], title: "Grateful", text: `${formatDate(dateKey)}의 감사 기록` }).catch(() => {});
-    } else {
+    const download = () => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url; a.download = `grateful-${dateKey}.png`;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 3000);
       showToast("카드 이미지를 저장했어요 🖼");
+    };
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      navigator.share({ files: [file], title: "Grateful", text: `${formatDate(dateKey)}의 감사 기록` })
+        .catch(err => { if (!err || err.name !== "AbortError") download(); }); // 사용자가 닫은 경우가 아니면 저장으로 대체
+    } else {
+      download();
     }
   }, "image/png");
 }
@@ -1839,9 +1901,11 @@ function moveCalMonth(delta) {
 function moveWeek(delta) {
   const d = new Date(histSelectedDate + "T00:00:00");
   d.setDate(d.getDate() + delta * 7);
-  // 미래 주 이동 차단
+  // 미래 주 이동 차단 — 요일이 아니라 '주' 단위로 비교 (오늘이 속한 주까지는 이동 가능)
   const todayDate = new Date(todayKey() + "T00:00:00");
-  if (d > todayDate) return;
+  const weekStart = x => { const s = new Date(x); s.setDate(s.getDate() - s.getDay()); return s; };
+  if (weekStart(d) > weekStart(todayDate)) return;
+  if (d > todayDate) d.setTime(todayDate.getTime()); // 이번 주로 갈 때는 오늘 날짜로 맞춤
   histSelectedDate = localDateStr(d);
   histCalYear  = d.getFullYear();
   histCalMonth = d.getMonth();
@@ -1922,16 +1986,18 @@ function saveToday() {
     if (ta) state.gratitude[i] = ta.value;
   });
 
-  // 빈 일기 저장 방지 — 감사 항목과 메모가 모두 비어 있으면 저장하지 않는다
+  // 빈 일기 저장 방지 — 감사 항목이 하나도 없으면 저장하지 않는다
+  // (메모만 있는 기록은 기록 탭·연속일·클라우드 어디에도 나타나지 않아 '사라진 기록'이 되므로 막는다)
   const hasGratitude = state.gratitude.some(g => g && g.trim());
-  const hasNote = !!(state.note && state.note.trim());
-  if (!hasGratitude && !hasNote) {
+  if (!hasGratitude) {
     showToast("감사한 내용을 한 가지 이상 적어 주세요");
     return;
   }
 
-  // 빈 항목 정리 (마지막 빈 칸 제외하고 중간 빈 칸만 정리)
-  const trimmed = state.gratitude.filter((g, i, arr) => g || i === arr.length - 1);
+  // 공백만 있는 항목 제거 + 앞뒤 공백 정리 (마지막 빈 칸은 '추가 입력칸'으로 유지)
+  const trimmed = state.gratitude
+    .map(g => (g || "").trim())
+    .filter((g, i, arr) => g || i === arr.length - 1);
   if (trimmed.length === 0) trimmed.push("");
 
   const h = getHistory();
@@ -1939,7 +2005,6 @@ function saveToday() {
   saveHistory(h);
   state.gratitude = trimmed;
   saved = true;
-  _streakCache = null; // 캐시 무효화
   updateStreak();
   syncChallengeWithHistory();
 
@@ -2007,17 +2072,25 @@ async function confirmLeaveGroup() {
   if (btn) { btn.disabled = true; btn.textContent = "처리 중…"; }
   try {
     // Firebase 클라우드 데이터 삭제 (내 기록 + 기도노트)
+    // 연결된 상태에서 삭제에 실패하면 로컬만 지우고 '삭제했다'고 안내하지 않고 중단한다
     if (firebaseReady) {
       const nick = getNickname();
       if (nick && db) {
         const enc = encodeNick(nick);
-        try { await db.ref(`grateful-users/${enc}`).remove(); } catch(e) { console.warn("클라우드 데이터 삭제 실패:", e); }
+        try { await db.ref(`grateful-users/${enc}`).remove(); }
+        catch(e) {
+          console.warn("클라우드 데이터 삭제 실패:", e);
+          if (btn) { btn.disabled = false; btn.textContent = "나가기"; }
+          showToast("클라우드 기록을 지우지 못했어요. 연결을 확인하고 다시 시도해주세요.", 4000);
+          return;
+        }
       }
     }
     // Firebase 실시간 리스너 및 ref 정리
     if (userListener && userRef) { userRef.off("value", userListener); userListener = null; }
     if (prayerListener && prayerRef) { prayerRef.off("value", prayerListener); prayerListener = null; }
-    if (feedListener && feedRef) { feedRef.off("child_added", feedListener); feedListener = null; }
+    if (feedListener && feedAddedQuery) { feedAddedQuery.off("child_added", feedListener); }
+    feedListener = null; feedAddedQuery = null;
     if (feedRemovedListener && feedRef) { feedRef.off("child_removed", feedRemovedListener); feedRemovedListener = null; }
     if (feedChangedListener && feedRef) { feedRef.off("child_changed", feedChangedListener); feedChangedListener = null; }
     userRef = null; prayerRef = null;
@@ -2029,6 +2102,11 @@ async function confirmLeaveGroup() {
     localStorage.removeItem("grateful-nickname");
     localStorage.removeItem("grateful-history");
     localStorage.removeItem("grateful-prayer");
+    // 이전 이름 기준의 재전송 큐·삭제 표식·기도 동기화 기록도 함께 비운다
+    // (남겨 두면 나간 뒤에 예전 기록이 클라우드에 다시 올라가거나, 다른 이름으로 다시 들어왔을 때 기록이 지워질 수 있다)
+    localStorage.removeItem(SYNC_QUEUE_KEY);
+    localStorage.removeItem(DELETED_KEY);
+    localStorage.removeItem(PRAYER_SEEN_KEY);
 
     // 메모리에 남아 있던 오늘 기록·화면 상태도 초기화 (나간 뒤 예전 내용이 다시 보이거나 저장되지 않게)
     state = { gratitude: [""], mood: null, note: "", tags: [] };
@@ -2038,6 +2116,7 @@ async function confirmLeaveGroup() {
     histSelectedDate = todayKey();
     _streakCache = null;
     notifyTodayRecorded("");
+    if (btn) { btn.disabled = false; btn.textContent = "나가기"; } // 다음에 모달을 열 때 '처리 중…'으로 굳어 있지 않게
     closeLeaveModal();
     showToast("기록을 삭제하고 그룹을 나왔어요.");
     setView("write");
@@ -2200,7 +2279,6 @@ function _showInstallBanner(platform) {
     if (title) title.textContent = '홈 화면에 추가하기';
     if (desc)  desc.textContent  = '하단 공유 버튼 → "홈 화면에 추가" 탭하세요';
     if (btn)   btn.textContent   = '방법 보기';
-    btn?.addEventListener('click', _showIosGuide, { once: true });
   } else {
     if (title) title.textContent = '앱으로 설치하기';
     if (desc)  desc.textContent  = '홈 화면에 추가하면 더 빠르고 오프라인도 돼요';
@@ -2227,7 +2305,10 @@ async function triggerPwaInstall() {
     const { outcome } = await _deferredInstallPrompt.userChoice;
     _deferredInstallPrompt = null;
     if (outcome === 'accepted') _hideInstallBanner();
+    return;
   }
+  // iOS 는 설치 프롬프트가 없으므로 안내만 (몇 번을 눌러도 다시 보이도록)
+  if (/iphone|ipad|ipod/i.test(navigator.userAgent)) _showIosGuide();
 }
 
 function dismissPwaBanner() {
@@ -2299,9 +2380,12 @@ async function initServiceWorker() {
 
     // 새 SW는 sw.js의 install에서 skipWaiting()을 호출하므로
     // controllerchange가 오면 새 코드로 조용히 리로드한다
+    // 첫 방문(제어하던 SW 없음)에서는 claim() 때문에 controllerchange 가 한 번 오는데, 이때 리로드하면
+    // 입력 중인 화면이 불필요하게 새로고침되므로 '업데이트'일 때만 리로드한다.
+    const _hadController = !!navigator.serviceWorker.controller;
     let _reloading = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (_reloading) return;
+      if (!_hadController || _reloading) return;
       _reloading = true;
       window.location.reload();
     });
@@ -2661,7 +2745,7 @@ function syncChallengeWithHistory() {
   const today = todayKey();
   const startDate = new Date(s.startDate + "T00:00:00");
   const todayDate = new Date(today + "T00:00:00");
-  const daysPassed = Math.floor((todayDate - startDate) / 86400000); // 시작일부터 오늘까지 경과일수
+  const daysPassed = Math.round((todayDate - startDate) / 86400000); // 시작일부터 오늘까지 경과일수 (일광절약시간 대비 round)
 
   // ── 오늘 감사 기록이 있으면 자동 체크인 ──
   const e = h[today];
@@ -2721,6 +2805,7 @@ function resetChallenge() {
   ensureChallengeStarted();
   showToast("챌린지를 초기화했어요. 7일부터 다시 시작해요 🌱");
   render();
+  if (document.getElementById("challengeOverlay")) showChallengeModal(); // 열려 있던 챌린지 화면도 새 상태로 갱신
 }
 
 // ══════════════════════════════════════════
@@ -2735,7 +2820,7 @@ function renderChallenge() {
   const startDate = new Date(s.startDate + "T00:00:00");
   const today     = todayKey();
   const todayDate = new Date(today + "T00:00:00");
-  const daysPassed = Math.max(0, Math.floor((todayDate - startDate) / 86400000));
+  const daysPassed = Math.max(0, Math.round((todayDate - startDate) / 86400000));
   const currentDay = Math.min(daysPassed + 1, stage.days);
   const doneCount  = checkins.length;
   const isDoneToday = checkins.includes(today);
@@ -2790,7 +2875,7 @@ function renderChallenge() {
           <div style="font-size:11.5px;color:var(--brown-light);margin-top:2px">감사 노트 저장과 동시에 자동으로 체크됐어요 ✦</div>
         </div>
       </div>`
-    : `<div style="display:flex;align-items:center;gap:10px;background:var(--mood-bg);border:1.5px dashed var(--border);border-radius:16px;padding:13px 16px;margin-bottom:13px;cursor:pointer" onclick="setView('write')">
+    : `<div style="display:flex;align-items:center;gap:10px;background:var(--mood-bg);border:1.5px dashed var(--border);border-radius:16px;padding:13px 16px;margin-bottom:13px;cursor:pointer" onclick="document.getElementById('challengeOverlay')?.remove();setView('write')">
         <span style="font-size:22px">📝</span>
         <div>
           <div style="font-size:13px;font-weight:700;color:var(--brown)">오늘 아직 기록 전이에요</div>
@@ -2999,7 +3084,12 @@ function importData() {
 
       // 기존 기록과 합치기 (덮어쓰지 않고 병합)
       const existing = JSON.parse(localStorage.getItem("grateful-history") || "{}");
-      const merged   = { ...imported, ...existing }; // 현재 기기 기록 우선
+      // 같은 날짜가 양쪽에 있으면 updatedAt 이 더 최신인 쪽을 유지 (같거나 알 수 없으면 현재 기기 기록 우선)
+      const merged   = { ...imported };
+      Object.keys(existing).forEach(k => {
+        const cur = existing[k], inc = imported[k];
+        if (!inc || ((cur && cur.updatedAt) || 0) >= ((inc && inc.updatedAt) || 0)) merged[k] = cur;
+      });
 
       const importedCount = Object.keys(imported).length;
       const mergedCount   = Object.keys(merged).length;
@@ -3101,6 +3191,16 @@ function savePrayers(p) {
 }
 
 // ── 기도 클라우드 동기화 ──
+// 클라우드에서 한 번이라도 확인(또는 업로드)된 기도 ID.
+// '클라우드에 없는 로컬 기도'가 (다른 기기에서 지워진 것)인지 (아직 올라가지 않은 것)인지 구분하는 기준이다.
+const PRAYER_SEEN_KEY = "grateful-prayer-cloudids";
+function getPrayerSeen() {
+  try { return new Set(JSON.parse(localStorage.getItem(PRAYER_SEEN_KEY) || "[]")); } catch { return new Set(); }
+}
+function savePrayerSeen(set) {
+  try { localStorage.setItem(PRAYER_SEEN_KEY, JSON.stringify([...set])); } catch (_) {}
+}
+
 async function syncPrayerToCloud(id, prayer) {
   const nick = getNickname();
   if (!nick) return;
@@ -3108,6 +3208,7 @@ async function syncPrayerToCloud(id, prayer) {
   if (!firebaseReady || !prayerRef) { enqueueSync(path, prayer, "set"); return; }
   try {
     await prayerRef.child(id).set(prayer);
+    const seen = getPrayerSeen(); seen.add(id); savePrayerSeen(seen);
   } catch(e) {
     console.warn("기도 클라우드 저장 실패:", e);
     enqueueSync(path, prayer, "set");
@@ -3137,21 +3238,31 @@ async function loadPrayersFromCloud() {
     const snap = await prayerRef.once("value");
     const cloudPrayers = snap.exists() ? snap.val() : {};
     const local = getPrayers();
+    const seen = getPrayerSeen();
     // 클라우드 우선 병합 (updatedAt, 없으면 createdAt 기준)
     const vTs = p => (p && (p.updatedAt || p.createdAt)) || 0;
     const merged = {};
     Object.keys(cloudPrayers).forEach(id => {
       const cp = cloudPrayers[id];
+      seen.add(id);
       merged[id] = (local[id] && vTs(local[id]) > vTs(cp)) ? local[id] : cp;
     });
-    // 클라우드에서 삭제된 항목은 로컬에서도 제거 (방금 만든 항목은 유예)
+    // 클라우드에 없는 로컬 기도:
+    //  - 이전에 클라우드에서 확인된 적 있으면 → 다른 기기에서 지운 것이므로 로컬에서도 제거 (방금 만든 항목은 유예)
+    //  - 한 번도 올라간 적 없으면(가져오기·이름 변경·오프라인 작성) → 지우지 말고 클라우드로 업로드
+    const toUpload = [];
     Object.keys(local).forEach(id => {
       if (!cloudPrayers[id] && !merged[id]) {
         const age = Date.now() - (local[id].createdAt || 0);
-        if (age < PRAYER_DELETE_GRACE_MS) merged[id] = local[id];
+        if (!seen.has(id)) { merged[id] = local[id]; toUpload.push(id); }
+        else if (age < PRAYER_DELETE_GRACE_MS) merged[id] = local[id];
       }
     });
     savePrayers(merged);
+    for (const id of toUpload) {
+      try { await prayerRef.child(id).set(merged[id]); seen.add(id); } catch(_) {}
+    }
+    savePrayerSeen(seen);
     if (currentView === "prayer") render();
   } catch(e) { console.warn("기도 클라우드 로드 실패:", e); }
 }
@@ -3162,25 +3273,33 @@ function startPrayerListener() {
   prayerListener = prayerRef.on("value", snap => {
     const cloudPrayers = snap.exists() ? snap.val() : {};
     const local = getPrayers();
+    const seen = getPrayerSeen();
     let changed = false;
     const merged = {};
     const vTs = p => (p && (p.updatedAt || p.createdAt)) || 0;
     Object.keys(cloudPrayers).forEach(id => {
       const cp = cloudPrayers[id];
+      seen.add(id);
       if (!local[id] || vTs(cp) > vTs(local[id])) {
         merged[id] = cp; changed = true;
       } else {
         merged[id] = local[id];
       }
     });
-    // 클라우드에서 삭제된 항목은 로컬에서도 제거 (방금 만든 항목은 유예)
+    // 클라우드에서 삭제된 항목은 로컬에서도 제거 (방금 만든 항목은 유예).
+    // 클라우드에 올라간 적 없는 로컬 기도는 지우지 않고 업로드한다.
     Object.keys(local).forEach(id => {
       if (!cloudPrayers[id]) {
         const age = Date.now() - (local[id].createdAt || 0);
-        if (age < PRAYER_DELETE_GRACE_MS) merged[id] = local[id];
+        if (!seen.has(id)) {
+          merged[id] = local[id];
+          prayerRef.child(id).set(local[id]).then(() => { const s2 = getPrayerSeen(); s2.add(id); savePrayerSeen(s2); }).catch(() => {});
+        }
+        else if (age < PRAYER_DELETE_GRACE_MS) merged[id] = local[id];
         else changed = true;
       }
     });
+    savePrayerSeen(seen);
     if (changed) {
       savePrayers(merged);
       if (currentView === "prayer") render();
@@ -3534,17 +3653,18 @@ function updateActionBtn() {
   const btn = document.getElementById("actionMainBtn");
   if (!btn) return;
   const alreadyShared = sharedToday || getSharedKeys().includes(todayKey());
-  if (alreadyShared) {
+  if (!saved) {
+    // 수정한 내용이 있으면 공유한 날이어도 먼저 저장할 수 있어야 한다
+    btn.textContent = "저장하기";
+    btn.className = "action-main-btn state-save";
+    btn.disabled = false;
+  } else if (alreadyShared) {
     btn.textContent = "✦ 오늘 그룹에 공유됨";
     btn.className = "action-main-btn state-shared";
     btn.disabled = true;
-  } else if (saved) {
+  } else {
     btn.textContent = "🌿 그룹에 공유하기";
     btn.className = "action-main-btn state-share";
-    btn.disabled = false;
-  } else {
-    btn.textContent = "저장하기";
-    btn.className = "action-main-btn state-save";
     btn.disabled = false;
   }
 }
@@ -3552,13 +3672,13 @@ function updateActionBtn() {
 // 통합 액션 버튼 클릭
 function onActionBtnClick() {
   const alreadyShared = sharedToday || getSharedKeys().includes(todayKey());
-  if (alreadyShared) { showToast("오늘은 이미 공유했어요 ✦"); return; }
 
   if (!saved) {
-    // 저장하기 모드
+    // 저장하기 모드 (공유한 날 수정한 내용도 저장 가능)
     saveToday();
     return;
   }
+  if (alreadyShared) { showToast("오늘은 이미 공유했어요 ✦"); return; }
 
   // 공유하기 모드
   state.gratitude.forEach((_, i) => {
@@ -3600,7 +3720,10 @@ function startFeedListener() {
   if (!firebaseReady || !db) return;
   if (!feedRef) feedRef = db.ref("grateful-feed");
 
-  // 기존 리스너 정리
+  // 기존 리스너 정리 (child_added 는 query 에 등록했으므로 그 query 에서 해제해야 한다)
+  const myToken = ++_feedToken;
+  if (feedAddedQuery && feedListener) { try { feedAddedQuery.off("child_added", feedListener); } catch (_) {} }
+  feedAddedQuery = null;
   if (feedRef) {
     feedRef.off("child_added");
     feedRef.off("child_removed");
@@ -3618,6 +3741,7 @@ function startFeedListener() {
   const query = feedRef.orderByChild("timestamp").startAt(since).limitToLast(50);
 
   query.once("value", snap => {
+    if (myToken !== _feedToken) return; // 그 사이 다시 시작됐다면 이 콜백은 무시
     feedEntries = [];
     snap.forEach(child => {
       feedEntries.push({ id: child.key, ...child.val() });
@@ -3629,7 +3753,8 @@ function startFeedListener() {
     if (currentView === "feed") render();
 
     // 이후 실시간 신규 항목 감지 (child_added) — once 완료 후 등록해야 중복 방지
-    feedListener = feedRef.orderByChild("timestamp").startAt(Date.now() - 1000).on("child_added", snap => {
+    feedAddedQuery = feedRef.orderByChild("timestamp").startAt(Date.now() - 1000);
+    feedListener = feedAddedQuery.on("child_added", snap => {
       const entry = { id: snap.key, ...snap.val() };
       if (feedEntries.find(e => e.id === entry.id)) return; // 중복 스킵
       feedEntries.unshift(entry);

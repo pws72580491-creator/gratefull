@@ -3,7 +3,7 @@
 // 모든 캐시가 교체됩니다. 코드 배포 후 반드시
 // APP_VER를 올려주세요.
 // ─────────────────────────────────────────
-const APP_VER    = '3.25.1';
+const APP_VER    = '3.25.2';
 const CACHE_NAME = `grateful-v${APP_VER}`;
 
 // 오프라인용 정적 자산 (아이콘·폰트 제외한 코어 + 앱 코드/스타일)
@@ -98,9 +98,14 @@ self.addEventListener('fetch', e => {
   if (url.hostname.includes('fonts.gstatic.com') || url.hostname.includes('fonts.googleapis.com')) {
     e.respondWith(
       caches.match(e.request).then(cached => cached ||
-        fetch(e.request, { mode: 'no-cors' }).then(res => {
-          const copy = res.clone();
-          caches.open(CACHE_NAME).then(c => c.put(e.request, copy)).catch(() => {});
+        // ⚠️ 요청 모드를 바꾸면 안 된다. @font-face 의 글꼴 요청(fonts.gstatic.com)은 CORS 모드인데
+        //    { mode: 'no-cors' } 로 다시 받으면 opaque 응답이 되어 브라우저가 네트워크 오류로 처리 → 웹폰트가 로드되지 않는다.
+        //    원래 요청 그대로 보내고, 정상(또는 opaque 스타일시트) 응답만 캐시한다.
+        fetch(e.request).then(res => {
+          if (res && (res.ok || res.type === 'opaque')) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then(c => c.put(e.request, copy)).catch(() => {});
+          }
           return res;
         }).catch(() => new Response('', { status: 408 }))
       )
