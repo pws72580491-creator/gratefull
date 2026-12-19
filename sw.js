@@ -3,13 +3,16 @@
 // 모든 캐시가 교체됩니다. 코드 배포 후 반드시
 // APP_VER를 올려주세요.
 // ─────────────────────────────────────────
-const APP_VER    = '3.24';
+const APP_VER    = '3.24.1';
 const CACHE_NAME = `grateful-v${APP_VER}`;
 
-// 오프라인용 정적 자산 (아이콘·폰트 제외한 코어만)
+// 오프라인용 정적 자산 (아이콘·폰트 제외한 코어 + 앱 코드/스타일)
 const CACHE_FILES = [
   './',
   './index.html',
+  './app.js',
+  './app.css',
+  './firebase-init.js',
   './manifest.json',
   './apple-touch-icon.png',
   './favicon.png',
@@ -46,9 +49,11 @@ self.addEventListener('install', e => {
   );
 });
 
+const META_CACHE = 'grateful-meta'; // 알림 판단용 기록 날짜 메타(버전과 무관하게 유지)
+
 self.addEventListener('activate', e => e.waitUntil(
   caches.keys()
-    .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME).map(k => caches.delete(k))))
+    .then(keys => Promise.all(keys.filter(k => k !== CACHE_NAME && k !== META_CACHE).map(k => caches.delete(k))))
     .then(() => self.clients.claim())
 ));
 
@@ -62,7 +67,9 @@ self.addEventListener('fetch', e => {
       fetch(e.request, { cache: 'no-cache' })
         .then(res => {
           if (res && res.ok) {
-            caches.open(CACHE_NAME).then(c => c.put(e.request, res.clone()));
+            // ⚠️ res.clone()은 반드시 여기서(respondWith가 응답을 소비하기 전에) 호출해야 함
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then(c => c.put(e.request, copy)).catch(() => {});
           }
           return res;
         })
@@ -76,10 +83,13 @@ self.addEventListener('fetch', e => {
     e.respondWith(
       fetch(e.request, { cache: 'no-cache' })
         .then(res => {
-          if (res && res.ok) caches.open(CACHE_NAME).then(c => c.put(e.request, res.clone()));
+          if (res && res.ok) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then(c => c.put(e.request, copy)).catch(() => {});
+          }
           return res;
         })
-        .catch(() => caches.match(e.request))
+        .catch(() => caches.match(e.request).then(r => r || caches.match('./index.html')))
     );
     return;
   }
@@ -89,7 +99,8 @@ self.addEventListener('fetch', e => {
     e.respondWith(
       caches.match(e.request).then(cached => cached ||
         fetch(e.request, { mode: 'no-cors' }).then(res => {
-          caches.open(CACHE_NAME).then(c => c.put(e.request, res.clone()));
+          const copy = res.clone();
+          caches.open(CACHE_NAME).then(c => c.put(e.request, copy)).catch(() => {});
           return res;
         }).catch(() => new Response('', { status: 408 }))
       )
@@ -100,6 +111,28 @@ self.addEventListener('fetch', e => {
 });
 
 let _swTimer = null, _swSchedule = null;
+
+// ── 마지막 기록 날짜 메타(앱 창이 닫혀 있을 때도 오늘 기록 여부 판단) ──
+const META_LAST_RECORD_URL = './__last-record-date';
+function _metaRecordUrl() { return new URL(META_LAST_RECORD_URL, self.registration.scope).href; }
+
+function _todayStrSW() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+async function _setLastRecordDate(dateStr) {
+  try {
+    const c = await caches.open(META_CACHE);
+    await c.put(_metaRecordUrl(), new Response(String(dateStr || ''), { headers: { 'Content-Type': 'text/plain' } }));
+  } catch (_) {}
+}
+async function _getLastRecordDate() {
+  try {
+    const c = await caches.open(META_CACHE);
+    const r = await c.match(_metaRecordUrl());
+    return r ? (await r.text()).trim() : '';
+  } catch (_) { return ''; }
+}
 
 function _msUntil(h, m) {
   const now = new Date(), t = new Date(now);
@@ -118,6 +151,9 @@ async function _fireReminder() {
       clients[0].postMessage({ type: 'CHECK_TODAY' }, [mc.port2]);
       setTimeout(() => res(false), 2000);
     });
+  } else {
+    // 앱 창이 닫혀 있으면 페이지에 물어볼 수 없으므로 마지막 기록 날짜 메타로 판단
+    hasRecord = (await _getLastRecordDate()) === _todayStrSW();
   }
   if (!hasRecord) {
     await self.registration.showNotification('오늘의 감사를 기록해 보세요 🌿', {
@@ -148,6 +184,7 @@ self.addEventListener('message', e => {
       body: '백그라운드 알림이 정상 작동해요 ✦', tag: 'grateful-test',
     });
   }
+  if (d.type === 'TODAY_RECORDED') { _setLastRecordDate(d.date || ''); }
   if (d.type === 'CACHE_URL' && d.url) {
     caches.open(CACHE_NAME).then(cache =>
       fetch(d.url).then(res => { if (res.ok) cache.put(d.url, res); }).catch(() => {})
@@ -156,7 +193,8 @@ self.addEventListener('message', e => {
 });
 
 self.addEventListener('push', e => {
-  const d = e.data ? (e.data.json ? e.data.json() : {}) : {};
+  let d = {};
+  try { d = e.data ? (e.data.json ? e.data.json() : {}) : {}; } catch (_) { d = {}; }
   e.waitUntil(self.registration.showNotification(
     d.title || '오늘의 감사를 기록해 보세요 🌿',
     { body: d.body || '하루의 따뜻한 순간들을 기억해요 ✦', tag: 'grateful-push' }
@@ -172,7 +210,7 @@ self.addEventListener('notificationclick', e => {
   e.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(list => {
       const w = list.find(c => 'focus' in c);
-      return w ? w.focus() : self.clients.openWindow(self.location.origin + self.location.pathname);
+      return w ? w.focus() : self.clients.openWindow(self.registration.scope);
     })
   );
 });

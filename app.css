@@ -82,7 +82,6 @@
     overscroll-behavior: none; /* html에도 overscroll 차단 추가 */
     transition: background-color 0.3s ease; /* Bug 5 fix: 테마 전환 시 부드러운 배경 전환 */
   }
-  }
   body { -webkit-overflow-scrolling: touch; overscroll-behavior: none; }
 
   /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -160,7 +159,6 @@
     --brown:        #4a3828;
     --brown-light:  #7a6050;
     --brown-faint:  #b09880;
-  }
   }
 
   /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

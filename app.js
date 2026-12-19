@@ -1,14 +1,14 @@
 // ══════════════════════════════════════════
 // 앱 버전
 // ══════════════════════════════════════════
-const APP_VERSION = "3.24";
-const APP_BUILD   = "2026.07.04";
+const APP_VERSION = "3.24.1";
+const APP_BUILD   = "2026.12.19";
 const APP_CHANGELOG = [
-  "피드·기도 탭 기간 필터 주별 디폴트 적용",
-  "피드 주별 네비게이터 추가 (이전/다음 주 이동)",
-  "알림 버튼 켜짐/꺼짐 시각 표시 (초록 점, 빨간 사선)",
-  "알림 시간 표시 너비 수정 (오후 9:00 짤림 해결)",
-  "오프라인 캐시 install 이벤트 수정",
+  "서비스워커 오프라인 캐시 저장 오류 수정 (app.js 등이 캐시되지 않던 문제)",
+  "알림 클릭 시 sw.js 주소가 열리던 문제 · 닫힌 앱에서도 기록한 날 알림 중복 수정",
+  "리마인더 기본 시간(21:00) 미저장 · 피드 기간 필터 시간대 경계 오류 수정",
+  "그룹 나가기 후 남아 있던 감사 내용 초기화 · 기도 수정 기기 간 동기화 수정",
+  "빈 PWA 아이콘(72·96px)·파비콘 교체 · CSS 중괄호 오류 · HTML 중복 속성 수정",
 ];
 
 // ══════════════════════════════════════════
@@ -417,6 +417,8 @@ function getSystemDark() { return window.matchMedia && window.matchMedia("(prefe
 function applyTheme(theme) {
   const html = document.documentElement;
   html.classList.remove("light","dark","theme-sepia","theme-aurora","theme-blue","theme-ios-white","theme-ios-dark","theme-matcha","theme-sunset"); // cleanup
+  // 예전 버전의 light/dark 등 선택할 수 없는 테마 값이 남아 있으면 sepia로 정규화 (배경 class와 메타 색 불일치 방지)
+  if (!["sepia","ios-white","matcha","sunset"].includes(theme)) theme = "sepia";
   const t = THEME_META[theme] || THEME_META["sepia"];
   if (theme === "ios-white")     html.classList.add("theme-ios-white");
   else if (theme === "matcha")   html.classList.add("theme-matcha");
@@ -829,7 +831,7 @@ function init() {
     // 구버전 SW 캐시 전체 삭제 (백그라운드)
     if ('caches' in window) {
       caches.keys().then(keys =>
-        Promise.all(keys.filter(k => !k.includes(APP_VERSION)).map(k => caches.delete(k)))
+        Promise.all(keys.filter(k => k !== 'grateful-meta' && !k.includes(APP_VERSION)).map(k => caches.delete(k)))
       ).catch(() => {});
     }
   }
@@ -986,7 +988,7 @@ function updateSwipeHints() {
 
   document.addEventListener("touchstart", e => {
     // 모달이 열려있으면 스와이프 무시
-    const modals = ["nicknameModal","leaveGroupModal","reminderModal","themePickerModal"];
+    const modals = ["nicknameModal","leaveGroupModal","reminderModal","themePickerModal","shareOptionModal","pinSettingsModal","pinLockScreen"];
     if (modals.some(id => {
       const el = document.getElementById(id);
       return el && el.style.display !== "none";
@@ -1854,6 +1856,7 @@ function saveToday() {
 
   // ☁ 클라우드 동기화
   syncDayToCloud(todayKey(), h[todayKey()]);
+  notifyTodayRecorded(todayKey()); // SW 백그라운드 알림이 '오늘 기록함'을 알 수 있게 날짜 메타 전달
   // 버튼 상태는 updateActionBtn()에서 통합 처리
 
   spawnHearts();
@@ -1938,6 +1941,14 @@ async function confirmLeaveGroup() {
     localStorage.removeItem("grateful-history");
     localStorage.removeItem("grateful-prayer");
 
+    // 메모리에 남아 있던 오늘 기록·화면 상태도 초기화 (나간 뒤 예전 내용이 다시 보이거나 저장되지 않게)
+    state = { gratitude: [""], mood: null, note: "", tags: [] };
+    saved = false;
+    histEditMode = false;
+    histSearchQuery = "";
+    histSelectedDate = todayKey();
+    _streakCache = null;
+    notifyTodayRecorded("");
     closeLeaveModal();
     showToast("기록을 삭제하고 그룹을 나왔어요.");
     setView("write");
@@ -2166,10 +2177,10 @@ function _showIosGuide() {
 // 테마에 맞춰 theme-color 메타 업데이트
 function _updatePwaThemeColor() {
   const colors = {
-    light: '#f9f5ef', dark: '#100a05',
-    sepia: '#f2e3c6', aurora: '#050508', blue: '#0a0d14',
+    sepia: '#f2e3c6', 'ios-white': '#f2f2f7', matcha: '#e8ede0', sunset: '#fae4cc',
+    light: '#f9f5ef', dark: '#100a05', aurora: '#050508', blue: '#0a0d14',
   };
-  const cur = localStorage.getItem('grateful-theme') || 'light';
+  const cur = localStorage.getItem('grateful-theme') || 'sepia';
   const color = colors[cur] || '#f9f5ef';
   const meta = document.getElementById('metaThemeColor');
   if (meta) meta.content = color;
@@ -2266,6 +2277,14 @@ async function initServiceWorker() {
     const pref = getReminderPref();
     if (pref.on) _postReminderToSW(pref);
 
+    // 앱 시작 시 오늘 기록이 이미 있으면 SW에 기록 날짜 메타 전달
+    navigator.serviceWorker.ready.then(reg => {
+      const hT = getHistory()[todayKey()];
+      if (reg.active && hT && Array.isArray(hT.gratitude) && hT.gratitude.some(Boolean)) {
+        reg.active.postMessage({ type: 'TODAY_RECORDED', date: todayKey() });
+      }
+    }).catch(() => {});
+
     updateSwStatusBadge();
   } catch(e) {
     console.warn('[SW] 등록 실패, setTimeout 폴백 사용:', e.message);
@@ -2285,6 +2304,14 @@ function _postReminderToSW(schedule) {
   if (!sw) return false;
   sw.postMessage({ type: schedule?.on ? 'SET_REMINDER' : 'CANCEL_REMINDER', schedule });
   return true;
+}
+
+// 오늘 기록 저장 여부를 서비스워커에 알림 (앱이 닫혀 있어도 기록한 날엔 알림을 띄우지 않기 위함)
+function notifyTodayRecorded(dateStr) {
+  try {
+    const sw = _getSWTarget();
+    if (sw) sw.postMessage({ type: 'TODAY_RECORDED', date: dateStr || '' });
+  } catch (_) {}
 }
 
 async function testReminderNotif() {
@@ -2320,7 +2347,12 @@ function updateSwStatusBadge() {
 // 매일 리마인더
 // ══════════════════════════════════════════
 function getReminderPref() {
-  try { return JSON.parse(localStorage.getItem("grateful-reminder") || "{}"); } catch { return {}; }
+  try {
+    const p = JSON.parse(localStorage.getItem("grateful-reminder") || "{}");
+    if (!p || typeof p !== "object") return {};
+    if (!p.time) p.time = "21:00"; // 시간을 따로 바꾸지 않아도 기본 시간으로 예약되게
+    return p;
+  } catch { return {}; }
 }
 function saveReminderPref(obj) { localStorage.setItem("grateful-reminder", JSON.stringify(obj)); }
 
@@ -3045,11 +3077,12 @@ async function loadPrayersFromCloud() {
     const snap = await prayerRef.once("value");
     const cloudPrayers = snap.exists() ? snap.val() : {};
     const local = getPrayers();
-    // 클라우드 우선 병합 (createdAt 기준)
+    // 클라우드 우선 병합 (updatedAt, 없으면 createdAt 기준)
+    const vTs = p => (p && (p.updatedAt || p.createdAt)) || 0;
     const merged = {};
     Object.keys(cloudPrayers).forEach(id => {
       const cp = cloudPrayers[id];
-      merged[id] = (local[id] && (local[id].createdAt || 0) > (cp.createdAt || 0)) ? local[id] : cp;
+      merged[id] = (local[id] && vTs(local[id]) > vTs(cp)) ? local[id] : cp;
     });
     // 클라우드에서 삭제된 항목은 로컬에서도 제거 (방금 만든 항목은 유예)
     Object.keys(local).forEach(id => {
@@ -3071,9 +3104,10 @@ function startPrayerListener() {
     const local = getPrayers();
     let changed = false;
     const merged = {};
+    const vTs = p => (p && (p.updatedAt || p.createdAt)) || 0;
     Object.keys(cloudPrayers).forEach(id => {
       const cp = cloudPrayers[id];
-      if (!local[id] || (cp.createdAt || 0) > (local[id].createdAt || 0)) {
+      if (!local[id] || vTs(cp) > vTs(local[id])) {
         merged[id] = cp; changed = true;
       } else {
         merged[id] = local[id];
@@ -3126,7 +3160,7 @@ async function savePrayerEdit(id) {
 
   const prayers = getPrayers();
   if (!prayers[id]) return;
-  prayers[id] = { ...prayers[id], title, content, category: cat };
+  prayers[id] = { ...prayers[id], title, content, category: cat, updatedAt: Date.now() };
   savePrayers(prayers);
   await syncPrayerToCloud(id, prayers[id]);
 
@@ -3151,7 +3185,7 @@ function addPrayer() {
   const id = genPrayerId();
   prayers[id] = { id, title, content, category: cat,
                   answered: false, answeredAt: null,
-                  date: todayKey(), createdAt: Date.now() };
+                  date: todayKey(), createdAt: Date.now(), updatedAt: Date.now() };
   savePrayers(prayers);
   syncPrayerToCloud(id, prayers[id]);  // ← 클라우드 업로드
   if (titleEl) titleEl.value = "";
@@ -3167,6 +3201,7 @@ function markAnswered(id) {
   if (!prayers[id]) return;
   prayers[id].answered = true;
   prayers[id].answeredAt = Date.now();
+  prayers[id].updatedAt = Date.now();
   savePrayers(prayers);
   syncPrayerToCloud(id, prayers[id]);  // ← 클라우드 업데이트
   showToast("✅ 응답받은 기도로 표시했어요!");
@@ -3733,7 +3768,7 @@ function dateSeparatorLabel(dateStr) {
   } catch { return dateStr; }
 }
 
-const MOOD_EMOJI = { "좋음":"😊","평온":"😌","행복":"🥰","힘듦":"😮‍💨","피곤":"😴" };
+const MOOD_EMOJI = { "좋음":"😊","평온":"😌","행복":"🥰","힘듦":"😤","피곤":"😴" };
 
 function renderFeed() {
   // 빨간 점 제거
@@ -3783,8 +3818,9 @@ function renderFeed() {
   // 기간 필터
   if (feedPeriodFilter === "week") {
     const range = getFeedWeekRange(feedWeekOffset);
-    const s = new Date(range.start).getTime();
-    const e2 = new Date(range.end).getTime() + 86400000;
+    // "YYYY-MM-DD"는 UTC 자정으로 해석되므로 로컬 자정 기준으로 명시 파싱 (KST 09시 경계 어긋남 방지)
+    const s = new Date(range.start + "T00:00:00").getTime();
+    const e2 = new Date(range.end + "T00:00:00").getTime() + 86400000 - 1;
     display = display.filter(e => (e.timestamp||0) >= s && (e.timestamp||0) <= e2);
   } else if (feedPeriodFilter === "month") {
     const now = new Date(); const m = now.getMonth(); const y = now.getFullYear();
@@ -3793,8 +3829,8 @@ function renderFeed() {
       return d.getFullYear() === y && d.getMonth() === m;
     });
   } else if (feedPeriodFilter === "range" && feedRangeStart && feedRangeEnd) {
-    const s = new Date(feedRangeStart).getTime();
-    const e2 = new Date(feedRangeEnd).getTime() + 86400000;
+    const s = new Date(feedRangeStart + "T00:00:00").getTime();
+    const e2 = new Date(feedRangeEnd + "T00:00:00").getTime() + 86400000 - 1;
     display = display.filter(e => (e.timestamp||0) >= s && (e.timestamp||0) <= e2);
   }
 
