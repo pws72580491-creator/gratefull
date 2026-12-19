@@ -1,14 +1,15 @@
 // ══════════════════════════════════════════
 // 앱 버전
 // ══════════════════════════════════════════
-const APP_VERSION = "3.24.1";
+const APP_VERSION = "3.25.0";
+const APP_VER     = APP_VERSION; // sw.js APP_VER와 같은 표기 (호환용)
 const APP_BUILD   = "2026.12.19";
 const APP_CHANGELOG = [
-  "서비스워커 오프라인 캐시 저장 오류 수정 (app.js 등이 캐시되지 않던 문제)",
-  "알림 클릭 시 sw.js 주소가 열리던 문제 · 닫힌 앱에서도 기록한 날 알림 중복 수정",
-  "리마인더 기본 시간(21:00) 미저장 · 피드 기간 필터 시간대 경계 오류 수정",
-  "그룹 나가기 후 남아 있던 감사 내용 초기화 · 기도 수정 기기 간 동기화 수정",
-  "빈 PWA 아이콘(72·96px)·파비콘 교체 · CSS 중괄호 오류 · HTML 중복 속성 수정",
+  "상단 헤더에 ⚙️ 설정 추가 — 오프라인·비로그인에서도 리마인더·알림·PIN·백업·그룹 나가기 이용",
+  "✦ 스마트 테마 추천 — 최근 기록·기분·시간대·키워드를 분석해 테마와 이유를 추천 (네트워크 요청 없음)",
+  "🎨 꾸미기 버튼 분리 — 테마·글꼴·배경 패턴을 바로 선택",
+  "기록 탭에서 날짜별 감사일기 삭제 (확인 절차·클라우드 동기 삭제) · 빈 일기 저장 차단",
+  "웹폰트를 index.html에서 preconnect로 먼저 연결 · 사용하지 않던 업데이트 배너 코드 정리",
 ];
 
 // ══════════════════════════════════════════
@@ -292,12 +293,17 @@ async function loadHistoryFromCloud() {
 
     // 클라우드와 로컬을 updatedAt 기준으로 병합 (더 최신 우선)
     const merged = { ...local };
+    const staleDeleted = [];
     Object.keys(cloudData).forEach(k => {
-      const lTs = (local[k] && local[k].updatedAt) || 0;
       const cTs = cloudData[k].updatedAt || 0;
+      const lTs = (local[k] && local[k].updatedAt) || 0;
+      // 이 기기에서 지운 기록(삭제 시각이 더 최신)은 클라우드에서 되살리지 않는다
+      // (지운 뒤 같은 날 새로 쓴 기록이 있으면 지우지 않는다)
+      if (isDeletedAfter(k, cTs) && lTs <= cTs) { staleDeleted.push(k); return; }
       if (cTs > lTs) merged[k] = { ...cloudData[k], gratitude: normalizeGratitude(cloudData[k].gratitude) };
     });
     saveHistory(merged);
+    for (const k of staleDeleted) { await userRef.child(k).remove().catch(() => {}); }
 
     // 오늘 클라우드 기록이 있고 아직 미저장이면 state 반영
     const today = todayKey();
@@ -351,6 +357,8 @@ function startUserHistoryListener() {
     Object.keys(cloudData).forEach(k => {
       const cTs = cloudData[k].updatedAt || 0;
       const lTs = (local[k] && local[k].updatedAt) || 0;
+      // 이 기기에서 지운 기록은 실시간 동기화로도 되살리지 않는다 (클라우드 쪽도 정리)
+      if (isDeletedAfter(k, cTs) && lTs <= cTs) { userRef.child(k).remove().catch(() => {}); return; }
       if (cTs > lTs) {
         local[k] = { ...cloudData[k], gratitude: normalizeGratitude(cloudData[k].gratitude) };
         changed = true;
@@ -455,9 +463,11 @@ function showThemePicker() {
   updatePatternSwatches(localStorage.getItem("grateful-pattern") || "none");
   // 항상 테마 탭으로 시작
   switchDecorTab("theme");
-  // AI 결과 초기화
+  // 이전 스마트 추천 결과·강조 초기화 (꾸미기 버튼으로 열었을 때)
+  _smartRec = null;
   const res = document.getElementById("themeAiResult");
   if (res) { res.classList.remove("show"); }
+  markRecommendedDecor(null);
 }
 
 function closeThemePicker() {
@@ -542,104 +552,210 @@ function switchDecorTab(tab) {
   }
 }
 
-// ── AI 테마 추천 (Claude API) ──
+// ── 스마트 테마 추천 (로컬 분석 — 네트워크 요청 없음) ──
+// 예전에는 api.anthropic.com을 키 없이 직접 호출해 항상 401/CORS 콘솔 오류를 냈다.
+// 이제는 최근 기록·기분·시간대·작성 내용 키워드만으로 기기 안에서 추천한다.
+const SMART_THEME_LABELS = {
+  sepia:       "웜 세피아",
+  "ios-white": "iOS 화이트",
+  matcha:      "말차 그린",
+  sunset:      "선셋 오렌지",
+};
+const SMART_FONT_LABELS = {
+  default: "기본(노토세리프)", "nanum-m": "나눔명조", "nanum-g": "나눔고딕",
+  "gowun-d": "고운돋움", "gowun-b": "고운바탕", gaegu: "개구체(손글씨)",
+};
+const SMART_PATTERN_LABELS = {
+  none: "기본", floral: "꽃잎", stars: "별빛", dots: "점선", grid: "격자", wave: "물결",
+};
+// 테마별 어울리는 글꼴·배경 짝
+const SMART_DECOR = {
+  sepia:       { font: "default", pattern: "none" },
+  "ios-white": { font: "gowun-d", pattern: "dots" },
+  matcha:      { font: "gowun-d", pattern: "floral" },
+  sunset:      { font: "gowun-b", pattern: "wave" },
+};
+// 작성 내용 키워드 → 테마 가중치 ('일' 한 글자는 다른 단어에 섞이기 쉬워 단어 조각으로 찾는다)
+const SMART_KEYWORDS = [
+  { label: "가족·함께한 순간", theme: "sunset", pts: 3, re: /(가족|아들|딸|엄마|아빠|부모|할머니|할아버지|형제|자매|친구|만남|함께|식사|저녁을 먹|밥|웃음)/ },
+  { label: "자연·건강",       theme: "matcha", pts: 3, re: /(건강|산책|공원|햇살|꽃|나무|바람|하늘|날씨|자연|초록|맑|숲|바다)/ },
+  { label: "일·시작·배움",    theme: "ios-white", pts: 3, re: /(출근|회사|업무|일을|일이|일도|일한|일했|납품|배달|운전|시작|목표|계획|정리|집중|성장|배움|공부|학교|시험)/ },
+  { label: "쉼·마음의 평안",  theme: "sepia", pts: 3, re: /(감사|평안|편안|쉼|휴식|커피|차를|책|음악|기도|묵상|마음|조용|고요)/ },
+];
 let aiThemeLoading = false; // 중복 호출 방지
-async function recommendTheme() {
-  if (aiThemeLoading) return; // Bug 2 fix: 중복 탭 방지
+let _smartRec = null;       // 마지막 스마트 추천 결과
+
+function getSmartThemeRecommendation(now) {
+  const d = now || new Date();
+  const hour = d.getHours();
+  const history = getHistory();
+  const recent = Object.keys(history)
+    .filter(k => history[k] && Array.isArray(history[k].gratitude))
+    .sort((a, b) => b.localeCompare(a))
+    .slice(0, 14)
+    .map(k => history[k]);
+  const recent7 = recent.slice(0, 7);
+
+  const scores = { sepia: 0, "ios-white": 0, matcha: 0, sunset: 0 };
+  const why = { sepia: [], "ios-white": [], matcha: [], sunset: [] };
+  const add = (theme, pts, line) => {
+    scores[theme] += pts;
+    if (line && !why[theme].includes(line)) why[theme].push(line);
+  };
+
+  // 1) 시간대
+  const timeLabel = hour < 6 ? "새벽" : hour < 11 ? "아침" : hour < 14 ? "점심" : hour < 18 ? "오후" : hour < 22 ? "저녁" : "밤";
+  let timeTheme;
+  if (timeLabel === "밤" || timeLabel === "새벽") {
+    timeTheme = "sepia";
+    add("sepia", 4, `지금은 ${timeLabel}(${hour}시)이라 눈부심이 적고 포근한`);
+    add("sunset", 1);
+  } else if (timeLabel === "아침") {
+    timeTheme = "ios-white";
+    add("ios-white", 4, `지금은 ${timeLabel}(${hour}시)이라 하루를 깨우는 맑고 깨끗한`);
+    add("matcha", 1);
+  } else if (timeLabel === "점심" || timeLabel === "오후") {
+    timeTheme = "matcha";
+    add("matcha", 3, `지금은 ${timeLabel}(${hour}시)이라 싱그럽고 시원한`);
+    add("ios-white", 2);
+    add("sunset", 1);
+  } else {
+    timeTheme = "sunset";
+    add("sunset", 4, `지금은 ${timeLabel}(${hour}시)이라 노을처럼 차분하고 따뜻한`);
+    add("sepia", 2);
+  }
+
+  // 2) 최근 기분 (최근 7일)
+  const moodCount = {};
+  recent7.forEach(e => { if (e.mood) moodCount[e.mood] = (moodCount[e.mood] || 0) + 1; });
+  const topMood = Object.entries(moodCount).sort((a, b) => b[1] - a[1])[0] || null;
+  let moodLine = "";
+  if (topMood) {
+    const m = topMood[0];
+    if (m === "피곤" || m === "힘듦") {
+      add("sepia", 3, "요즘 피곤·힘듦이 많아 눈이 편한 색을 우선했어요");
+      add("matcha", 1);
+    } else if (m === "행복") {
+      add("sunset", 2, "최근 '행복'한 날이 많아 마음까지 따뜻해지는 색을 담았어요");
+      add("matcha", 1);
+    } else if (m === "좋음") {
+      add("sunset", 1);
+      add("ios-white", 1);
+    } else if (m === "평온") {
+      add("matcha", 2, "최근 '평온'한 날이 많아 차분한 초록빛을 담았어요");
+      add("sepia", 1);
+    }
+    moodLine = `최근 기분은 '${m}'인 날이 가장 많았어요.`;
+  }
+
+  // 3) 작성 내용 키워드 (최근 14일 감사 항목 + 메모)
+  const text = recent.map(e => [...(e.gratitude || []), e.note || ""].join(" ")).join(" ").toLowerCase();
+  const matchedLabels = [];
+  SMART_KEYWORDS.forEach(rule => {
+    if (rule.re.test(text)) {
+      add(rule.theme, rule.pts, `기록에 담긴 ${rule.label} 이야기에 어울리는`);
+      matchedLabels.push(rule.label);
+    }
+  });
+
+  // 4) 연속 기록 — 꾸준히 쓰는 분께는 기분 좋은 노을빛 보너스
+  const streak = calcStreak();
+  if (streak >= 3) add("sunset", 1);
+
+  // 최고점 테마 선택 (동점이면 시간대 테마 우선)
+  const order = ["sepia", "ios-white", "matcha", "sunset"];
+  let best = timeTheme;
+  let bestScore = -1;
+  order.forEach(t => {
+    const s = scores[t] + (t === timeTheme ? 0.5 : 0);
+    if (s > bestScore) { bestScore = s; best = t; }
+  });
+
+  const decor = SMART_DECOR[best];
+  const label = SMART_THEME_LABELS[best] || best;
+
+  // 추천 이유(2~3문장)
+  const reasonParts = [];
+  const first = why[best][0] || "지금 마음에 편안하게 머무는";
+  reasonParts.push(`${first} ${label} 테마를 추천해요.`);
+  if (moodLine) reasonParts.push(moodLine);
+  const kw = matchedLabels.slice(0, 2).join(", ");
+  if (kw) reasonParts.push(`요즘 기록에서 ${kw} 이야기가 보여서 더 잘 어울려요.`);
+  if (!recent.length) reasonParts.push("아직 기록이 적어 시간대에 맞춘 기본 추천이에요. 기록을 쌓을수록 더 잘 맞는 테마를 골라드려요.");
+  else if (streak >= 3) reasonParts.push(`${streak}일 연속으로 기록 중이에요 — 꾸준함에 어울리는 따뜻한 빛을 더했어요.`);
+
+  return {
+    theme: best,
+    font: decor.font,
+    pattern: decor.pattern,
+    reason: reasonParts.join(" "),
+    labels: { theme: label, font: SMART_FONT_LABELS[decor.font] || decor.font, pattern: SMART_PATTERN_LABELS[decor.pattern] || decor.pattern },
+    mood: topMood ? topMood[0] : null,
+    keywords: matchedLabels,
+    timeLabel,
+    scores,
+  };
+}
+
+function markRecommendedDecor(rec) {
+  ["sepia", "ios-white", "matcha", "sunset"].forEach(t => {
+    const el = document.getElementById("swatch-" + t);
+    if (el) el.classList.toggle("recommended", !!rec && rec.theme === t);
+  });
+  ["default", "nanum-m", "nanum-g", "gowun-d", "gowun-b", "gaegu"].forEach(f => {
+    const el = document.getElementById("fswatch-" + f);
+    if (el) el.classList.toggle("recommended", !!rec && rec.font === f);
+  });
+  ["none", "floral", "stars", "dots", "grid", "wave"].forEach(p => {
+    const el = document.getElementById("pswatch-" + p);
+    if (el) el.classList.toggle("recommended", !!rec && rec.pattern === p);
+  });
+}
+
+function applySmartRecommendation() {
+  if (!_smartRec) { showToast("먼저 ✦ 스마트 추천을 눌러보세요"); return; }
+  const { theme, font, pattern } = _smartRec;
+  localStorage.setItem("grateful-theme", theme);
+  applyTheme(theme);
+  localStorage.setItem("grateful-font", font);
+  applyFont(font);
+  localStorage.setItem("grateful-pattern", pattern);
+  applyPattern(pattern);
+  closeThemePicker();
+  showToast(`✦ ${SMART_THEME_LABELS[theme] || theme} 테마로 꾸몄어요`);
+}
+
+function recommendTheme() {
+  if (aiThemeLoading) return; // 중복 탭 방지
   aiThemeLoading = true;
   const btn = document.getElementById("aiThemeBtn");
   if (btn) btn.classList.add("loading");
 
-  // 추천 컨텍스트 수집
-  const hour = new Date().getHours();
-  const streak = calcStreak();
-  const history = getHistory();
-  const totalDays = Object.keys(history).length;
-  const currentTheme   = localStorage.getItem("grateful-theme") || "sepia";
-  const currentFont    = localStorage.getItem("grateful-font")    || "default";
-  const currentPattern = localStorage.getItem("grateful-pattern") || "none";
-  const recentMoods = Object.entries(history)
-    .sort((a,b) => b[0].localeCompare(a[0]))
-    .slice(0, 7)
-    .map(([,v]) => v.mood).filter(Boolean);
-  const moodSummary = recentMoods.length > 0
-    ? recentMoods.slice(0,3).join(", ")
-    : "기록 없음";
-
-  const timeOfDay = hour < 6 ? "새벽" : hour < 11 ? "오전" : hour < 14 ? "점심" : hour < 18 ? "오후" : hour < 22 ? "저녁" : "밤";
-  const fontLabels = { default:"기본(노토세리프)", "nanum-m":"나눔명조", "nanum-g":"나눔고딕", "gowun-d":"고운돋움", "gowun-b":"고운바탕", gaegu:"개구체(손글씨)" };
-  const patternLabels = { none:"없음", floral:"꽃잎", stars:"별빛", dots:"점선", grid:"격자", wave:"물결" };
-
-  const prompt = `당신은 감성 UX 디자이너입니다. 사용자의 상황을 분석하고 감사노트 앱의 테마, 폰트, 배경 패턴을 종합적으로 추천해주세요.
-
-현재 상황:
-- 시각: ${hour}시 (${timeOfDay})
-- 연속 기록: ${streak}일 / 총 기록일: ${totalDays}일
-- 최근 기분: ${moodSummary}
-- 현재 설정: 테마=${THEME_META[currentTheme]?.label||currentTheme}, 폰트=${fontLabels[currentFont]||currentFont}, 패턴=${patternLabels[currentPattern]||currentPattern}
-
-선택 가능한 옵션:
-테마: sepia(웜세피아), ios-white(iOS화이트), matcha(말차그린), sunset(선셋오렌지)
-폰트: default(기본), nanum-m(나눔명조), nanum-g(나눔고딕), gowun-d(고운돋움), gowun-b(고운바탕), gaegu(손글씨)
-패턴: none(없음), floral(꽃잎), stars(별빛), dots(점선), grid(격자), wave(물결)
-
-JSON 형식으로만 응답하세요:
-{"theme":"값","font":"값","pattern":"값","reason":"2~3문장 한국어 추천 이유 (감성·눈건강 관점)"}`;
-
   try {
-    const response = await fetch("https://api.anthropic.com/v1/messages", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 400,
-        messages: [{ role: "user", content: prompt }]
-      })
-    });
+    const rec = getSmartThemeRecommendation(new Date());
 
-    if (!response.ok) throw new Error("API 오류");
-    const data = await response.json();
-    const raw = data.content?.map(c => c.text || "").join("").trim();
-    const clean = raw.replace(/```json|```/g,"").trim();
-    const result = JSON.parse(clean);
-
-    // 유효성 검증
-    const validThemes   = ["sepia","ios-white","matcha","sunset"];
-    const validFonts    = ["default","nanum-m","nanum-g","gowun-d","gowun-b","gaegu"];
-    const validPatterns = ["none","floral","stars","dots","grid","wave"];
-    const safeTheme = validThemes.includes(result.theme) ? result.theme : "sepia";
-    const safeFont    = validFonts.includes(result.font)     ? result.font    : "default";
-    const safePattern = validPatterns.includes(result.pattern) ? result.pattern : "none";
-
-    // 모달 열기 (테마 탭)
+    // 테마 선택기 열기 (테마 탭)
     showThemePicker();
     switchDecorTab("theme");
+    _smartRec = rec;
 
-    // AI 추천 결과 표시
+    // 추천 결과 표시
     const res = document.getElementById("themeAiResult");
     const txt = document.getElementById("themeAiResultText");
     if (res && txt) {
-      const fl = fontLabels[safeFont] || safeFont;
-      const pl = patternLabels[safePattern] || safePattern;
-      txt.innerHTML = `${escHtml(result.reason || "현재 상황에 맞는 설정을 추천드려요.")}<br>
+      txt.innerHTML = `${escHtml(rec.reason)}<br>
         <span style="font-size:11px;color:var(--ink-faint);margin-top:6px;display:block">
-          ✦ 폰트: ${fl} &nbsp;·&nbsp; 배경: ${pl}
+          ✦ 추천 테마: ${escHtml(rec.labels.theme)} &nbsp;·&nbsp; 폰트: ${escHtml(rec.labels.font)} &nbsp;·&nbsp; 배경: ${escHtml(rec.labels.pattern)}
         </span>`;
       res.classList.add("show");
     }
-    // 스와치 하이라이트
-    updateThemeSwatches(safeTheme);
-    // 추천 폰트·패턴을 실제로 적용하지는 않고 안내만 (사용자 선택 우선)
-    // 폰트·패턴 탭 스와치 미리 선택 표시만
-    updateFontSwatches(safeFont);
-    updatePatternSwatches(safePattern);
-
-  } catch(e) {
-    console.error("AI 추천 실패:", e);
-    showToast("✦ 잠깐 — 테마를 직접 골라보세요!");
-    showThemePicker();
+    // 추천 스와치 강조 (실제 적용은 사용자가 고를 때)
+    updateThemeSwatches(localStorage.getItem("grateful-theme") || "sepia");
+    updateFontSwatches(localStorage.getItem("grateful-font") || "default");
+    updatePatternSwatches(localStorage.getItem("grateful-pattern") || "none");
+    markRecommendedDecor(rec);
   } finally {
-    aiThemeLoading = false; // Bug 2 fix: 로딩 상태 초기화
+    aiThemeLoading = false;
     if (btn) btn.classList.remove("loading");
   }
 }
@@ -727,6 +843,8 @@ document.addEventListener("keydown", e => {
     closeLeaveModal();
     closeReminderModal();
     closeThemePicker();
+    closeSettingsModal();
+    closeDeleteDayModal();
     // 내 기록 수정 모드 취소
     if (histEditMode) cancelHistEdit();
   }
@@ -743,53 +861,6 @@ document.getElementById("reminderModal").addEventListener("click", function(e) {
 // ══════════════════════════════════════════
 let toastTimer = null;
 let renderTimer = null; // render() 경쟁 조건 방지용 타이머
-
-// ══════════════════════════════════════════
-// 업데이트 배너 & 모달
-// ══════════════════════════════════════════
-
-function showUpdateBanner() {
-  const banner = document.getElementById("updateBanner");
-  if (banner) banner.style.display = "flex";
-}
-
-function hideUpdateBanner() {
-  const banner = document.getElementById("updateBanner");
-  if (banner) banner.style.display = "none";
-}
-
-function showUpdateModal() {
-  hideUpdateBanner();
-  // 버전 정보 채우기
-  const currentEl = document.getElementById("updateCurrentVer");
-  const newEl     = document.getElementById("updateNewVer");
-  if (currentEl) currentEl.textContent = `현재 v${APP_VERSION}`;
-  if (newEl)     newEl.textContent     = `새 버전`;
-
-  // 변경 내용 렌더
-  const log = document.getElementById("updateChangelog");
-  if (log) {
-    log.innerHTML = APP_CHANGELOG.map(item =>
-      `<div class="update-changelog-item"><span class="update-changelog-dot">✦</span><span>${item}</span></div>`
-    ).join("");
-  }
-  document.getElementById("updateModal").style.display = "flex";
-}
-
-function hideUpdateModal() {
-  document.getElementById("updateModal").style.display = "none";
-}
-
-function doUpdate() {
-  hideUpdateModal();
-  showToast("🌿 업데이트 중이에요...", 3000);
-  if (window._triggerSwUpdate) {
-    window._triggerSwUpdate();
-  } else {
-    // SW 없는 환경(개발)에서는 그냥 리로드
-    setTimeout(() => window.location.reload(), 800);
-  }
-}
 
 function showToast(msg, duration) {
   const t = document.getElementById("toast");
@@ -988,7 +1059,7 @@ function updateSwipeHints() {
 
   document.addEventListener("touchstart", e => {
     // 모달이 열려있으면 스와이프 무시
-    const modals = ["nicknameModal","leaveGroupModal","reminderModal","themePickerModal","shareOptionModal","pinSettingsModal","pinLockScreen"];
+    const modals = ["nicknameModal","leaveGroupModal","reminderModal","themePickerModal","shareOptionModal","pinSettingsModal","pinLockScreen","settingsModal","deleteDayModal"];
     if (modals.some(id => {
       const el = document.getElementById(id);
       return el && el.style.display !== "none";
@@ -1462,6 +1533,7 @@ function renderDayDetail(h, dateKey) {
           <span class="day-detail-mood">${moodEmoji}</span>
           <button class="edit-btn" onclick="shareGratitudeCard('${dateKey}')" title="카드로 공유">🖼</button>
           <button class="edit-btn" onclick="startHistEdit('${dateKey}')">✏️ 수정</button>
+          <button class="edit-btn edit-btn-danger" id="histDeleteBtn" data-date="${dateKey}" onclick="askDeleteHistDay(this.dataset.date)" title="이 날 기록 삭제">🗑 삭제</button>
         </div>
       </div>
       ${gRows}${noteRow}${tagBadges}
@@ -1698,10 +1770,13 @@ function renderWeekView(h, selDate) {
       const noteRow = e.note ? `<div class="h-note">"${escHtml(e.note)}"</div>` : "";
       const isSelDay = k === selDate;
       return `
-        <div class="card" style="${isSelDay?"border-color:var(--terra);":""}" onclick="selectHistDay('${k}')">
+        <div class="card hist-week-card" style="${isSelDay?"border-color:var(--terra);":""}" onclick="selectHistDay('${k}')">
           <div class="h-date">
             <span>${formatDate(k)}</span>
-            <span class="h-mood">${moodEmoji}</span>
+            <span style="display:flex;align-items:center;gap:8px">
+              <span class="h-mood">${moodEmoji}</span>
+              <button class="hist-card-del" data-date="${k}" onclick="event.stopPropagation();askDeleteHistDay(this.dataset.date)" title="이 날 기록 삭제" aria-label="이 날 기록 삭제">🗑</button>
+            </span>
           </div>
           ${gRows}${noteRow}
         </div>`;
@@ -1840,6 +1915,14 @@ function saveToday() {
     const ta = document.getElementById(`gtext${i}`);
     if (ta) state.gratitude[i] = ta.value;
   });
+
+  // 빈 일기 저장 방지 — 감사 항목과 메모가 모두 비어 있으면 저장하지 않는다
+  const hasGratitude = state.gratitude.some(g => g && g.trim());
+  const hasNote = !!(state.note && state.note.trim());
+  if (!hasGratitude && !hasNote) {
+    showToast("감사한 내용을 한 가지 이상 적어 주세요");
+    return;
+  }
 
   // 빈 항목 정리 (마지막 빈 칸 제외하고 중간 빈 칸만 정리)
   const trimmed = state.gratitude.filter((g, i, arr) => g || i === arr.length - 1);
@@ -2031,6 +2114,8 @@ function renderNotifBtn() {
   // 선 표시: off 상태에서만
   const line = btn.querySelector(".notif-off-line");
   if (line) line.style.display = on ? "none" : "block";
+  const st = document.getElementById("settingsNotifState");
+  if (st) st.textContent = on ? "켜짐" : "꺼짐";
 }// ══════════════════════════════════════════
 // PWA 홈 화면 추가 배너
 // ══════════════════════════════════════════
@@ -2206,45 +2291,14 @@ async function initServiceWorker() {
     });
     console.log('[SW] sw.js 등록됨:', swReg.scope);
 
-    // ── 새 SW 감지 → 사용자에게 업데이트 알림 ──────────
-    let _pendingUpdateSW = null; // 설치 완료된 대기 SW
-
-    function _checkWaiting(reg) {
-      if (reg.waiting && navigator.serviceWorker.controller) {
-        _pendingUpdateSW = reg.waiting;
-        showUpdateBanner();
-      }
-    }
-    // 이미 waiting 중인 SW가 있으면 바로 배너 표시
-    _checkWaiting(swReg);
-
-    // 새 SW 설치 감지
-    swReg.addEventListener('updatefound', () => {
-      const newSW = swReg.installing;
-      if (!newSW) return;
-      newSW.addEventListener('statechange', () => {
-        if (newSW.state === 'installed' && navigator.serviceWorker.controller) {
-          _pendingUpdateSW = newSW;
-          showUpdateBanner();
-        }
-      });
-    });
-
-    // controllerchange = skipWaiting 완료 → 리로드
+    // 새 SW는 sw.js의 install에서 skipWaiting()을 호출하므로
+    // controllerchange가 오면 새 코드로 조용히 리로드한다
     let _reloading = false;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (_reloading) return;
       _reloading = true;
       window.location.reload();
     });
-
-    // doUpdate()에서 대기 SW에 skipWaiting 신호 전송
-    window._triggerSwUpdate = () => {
-      if (_pendingUpdateSW) {
-        _pendingUpdateSW.postMessage({ type: 'SKIP_WAITING' });
-      }
-    };
-    // ──────────────────────────────────────────────────
 
     // 주기적 업데이트 체크 (앱이 오래 열려 있을 때 대비)
     setInterval(() => { swReg.update().catch(() => {}); }, 60 * 60 * 1000); // 1시간마다
@@ -4028,6 +4082,140 @@ function toggleFeedReaction(id) {
     entry.reactions = cur;
     if (currentView === "feed") render();
   });
+}
+
+// ══════════════════════════════════════════
+// ⚙️ 설정 모달 (헤더 ⚙️ — 오프라인·비로그인에서도 항상 열린다)
+// ══════════════════════════════════════════
+function openSettingsModal() {
+  refreshSettingsModal();
+  const modal = document.getElementById("settingsModal");
+  if (modal) modal.style.display = "flex";
+}
+
+function closeSettingsModal() {
+  const modal = document.getElementById("settingsModal");
+  if (modal) modal.style.display = "none";
+}
+
+function refreshSettingsModal() {
+  const rem = getReminderPref();
+  const remState = document.getElementById("settingsReminderState");
+  if (remState) remState.textContent = rem.on ? `켜짐 ${rem.time || "21:00"}` : "꺼짐";
+
+  const notifOn = notifPermission() === "granted" && getNotifPref() === "on";
+  const notifState = document.getElementById("settingsNotifState");
+  if (notifState) notifState.textContent = notifOn ? "켜짐" : "꺼짐";
+
+  const pinState = document.getElementById("settingsPinState");
+  if (pinState) pinState.textContent = localStorage.getItem(PIN_KEY) ? "설정됨" : "사용 안 함";
+
+  // 그룹 참여 중(앱에서 이름을 정한 사용자)일 때만 '그룹 나가기' 항목 표시
+  const leaveBtn = document.getElementById("settingsLeaveBtn");
+  if (leaveBtn) leaveBtn.style.display = getNickname() ? "flex" : "none";
+
+  const ver = document.getElementById("settingsVersion");
+  if (ver) ver.textContent = `v${APP_VERSION}`;
+}
+
+function settingsOpenTheme()    { closeSettingsModal(); showThemePicker(); }
+function settingsOpenReminder() { closeSettingsModal(); showReminderModal(); }
+function settingsOpenPin()      { closeSettingsModal(); openPinSettingsModal(); }
+function settingsOpenLeave()    { closeSettingsModal(); showLeaveGroupModal(); }
+
+// ══════════════════════════════════════════
+// 날짜별 감사일기 삭제 (기록 탭 — 달력·주별 목록·상세)
+// ══════════════════════════════════════════
+const DELETED_KEY = "grateful-deleted";
+let deleteDayTarget = "";
+
+function getDeletedMarks() {
+  try { return JSON.parse(localStorage.getItem(DELETED_KEY) || "{}"); } catch { return {}; }
+}
+function saveDeletedMarks(m) {
+  try { localStorage.setItem(DELETED_KEY, JSON.stringify(m)); } catch (_) {}
+}
+// 이 날짜가 ts(클라우드 updatedAt)보다 뒤에 삭제됐다면 예전 클라우드 값을 되살리지 않는다
+function isDeletedAfter(dateKey, ts) {
+  const m = getDeletedMarks();
+  return !!(m[dateKey] && m[dateKey] >= (ts || 0));
+}
+
+function askDeleteHistDay(dateKey) {
+  const h = getHistory();
+  if (!h[dateKey]) { showToast("삭제할 기록이 없어요."); return; }
+  deleteDayTarget = dateKey;
+  const msg = document.getElementById("deleteDayMsg");
+  if (msg) msg.innerHTML = `<strong>${escHtml(formatDate(dateKey))}</strong>의<br>감사일기를 지울까요?<br><span style="font-size:11px;opacity:0.7">이 기기와 클라우드에서 삭제되며 되돌릴 수 없어요.</span>`;
+  const modal = document.getElementById("deleteDayModal");
+  if (modal) modal.style.display = "flex";
+}
+
+function closeDeleteDayModal() {
+  deleteDayTarget = "";
+  const modal = document.getElementById("deleteDayModal");
+  if (modal) modal.style.display = "none";
+}
+
+async function confirmDeleteHistDay() {
+  const dateKey = deleteDayTarget;
+  if (!dateKey) return;
+  const btn = document.getElementById("deleteDayConfirmBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "삭제 중…"; }
+  try {
+    const marks = getDeletedMarks();
+    marks[dateKey] = Date.now();
+    saveDeletedMarks(marks);
+
+    const h = getHistory();
+    delete h[dateKey];
+    saveHistory(h);
+
+    // 오늘 기록을 지웠다면 화면 상태·챌린지 체크인·SW 메타도 비운다
+    if (dateKey === todayKey()) {
+      state = { gratitude: [""], mood: null, note: "", tags: [] };
+      saved = false;
+      notifyTodayRecorded("");
+      const cs = getChallengeState();
+      if (cs && Array.isArray(cs.checkins)) {
+        cs.checkins = cs.checkins.filter(d => d !== dateKey);
+        saveChallengeState(cs);
+      }
+    }
+    histEditMode = false;
+    _streakCache = null;
+    updateStreak();
+    syncChallengeWithHistory();
+
+    // 클라우드 동기 삭제 (오프라인이면 재시도 큐에 쌓아 나중에 지운다)
+    const nick = getNickname();
+    if (nick) {
+      const path = `grateful-users/${encodeNick(nick)}/history/${dateKey}`;
+      if (firebaseReady && userRef) {
+        setSyncStatus("syncing");
+        try {
+          await userRef.child(dateKey).remove();
+          setSyncStatus("synced");
+        } catch (err) {
+          console.warn("클라우드 삭제 실패:", err);
+          setSyncStatus(isPermissionError(err) ? "rules" : "error");
+          if (!isPermissionError(err)) enqueueSync(path, null, "remove");
+        }
+      } else {
+        enqueueSync(path, null, "remove");
+      }
+    }
+
+    closeDeleteDayModal();
+    showToast("감사일기를 지웠어요");
+    if (currentView === "history") render();
+    else if (currentView === "write") updateShareBtn();
+  } catch (err) {
+    console.error("감사일기 삭제 실패:", err);
+    showToast("삭제에 실패했어요. 다시 시도해주세요.");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "삭제"; }
+  }
 }
 
 // ══════════════════════════════════════════

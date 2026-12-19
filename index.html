@@ -17,8 +17,13 @@
 <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png">
 
 <title>Grateful — 감사노트</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="manifest" href="./manifest.json">
 <link rel="icon" type="image/png" href="./favicon.png">
+<!-- 웹폰트: app.css의 블로킹 @import 대신 head에서 먼저 연결 -->
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Serif+Display:ital@0;1&family=DM+Sans:wght@300;400;500;600;700&family=Noto+Serif+KR:wght@300;400;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nanum+Myeongjo:wght@400;700&family=Nanum+Gothic:wght@400;700&family=Gowun+Dodum&family=Gowun+Batang&family=Gaegu:wght@300;400;700&family=Sunflower:wght@300;500;700&display=swap">
 <link rel="stylesheet" href="./app.css">
 
 <!-- Firebase 설정 + 초기화 -->
@@ -171,6 +176,70 @@
   </div>
 </div>
 
+<!-- 설정 모달 (헤더 ⚙️ — 오프라인·비로그인에서도 열림) -->
+<div class="modal-overlay" id="settingsModal" style="display:none" onclick="if(event.target===this)closeSettingsModal()">
+  <div class="modal-box settings-box">
+    <div class="settings-head">
+      <div class="modal-title" style="margin-bottom:0">⚙️ 설정</div>
+      <button class="settings-close" onclick="closeSettingsModal()" aria-label="설정 닫기">✕</button>
+    </div>
+    <div class="settings-list">
+      <button class="settings-item" id="settingsThemeBtn" onclick="settingsOpenTheme()">
+        <span class="settings-ic">🎨</span>
+        <span class="settings-tx"><b>테마 · 글꼴 · 배경</b><small>색과 글씨, 배경을 바로 고쳐요</small></span>
+        <span class="settings-arrow">›</span>
+      </button>
+      <button class="settings-item" id="settingsReminderBtn" onclick="settingsOpenReminder()">
+        <span class="settings-ic">⏰</span>
+        <span class="settings-tx"><b>매일 리마인더</b><small>기록을 안 한 날 저녁에 알려드려요</small></span>
+        <span class="settings-state" id="settingsReminderState">꺼짐</span>
+        <span class="settings-arrow">›</span>
+      </button>
+      <button class="settings-item" id="settingsNotifBtn" onclick="toggleNotification()">
+        <span class="settings-ic">🔔</span>
+        <span class="settings-tx"><b>새 글 알림</b><small>그룹에 새 글이 올라오면 알려드려요</small></span>
+        <span class="settings-state" id="settingsNotifState">꺼짐</span>
+      </button>
+      <button class="settings-item" id="settingsPinBtn" onclick="settingsOpenPin()">
+        <span class="settings-ic">🔒</span>
+        <span class="settings-tx"><b>PIN 잠금</b><small>앱을 열 때 4자리 숫자로 잠가요</small></span>
+        <span class="settings-state" id="settingsPinState">사용 안 함</span>
+        <span class="settings-arrow">›</span>
+      </button>
+      <button class="settings-item" id="settingsExportBtn" onclick="exportData()">
+        <span class="settings-ic">⬇</span>
+        <span class="settings-tx"><b>백업 내보내기</b><small>기록을 파일 하나로 저장해요</small></span>
+        <span class="settings-arrow">›</span>
+      </button>
+      <button class="settings-item" id="settingsImportBtn" onclick="document.getElementById('importFileInput').click()">
+        <span class="settings-ic">⬆</span>
+        <span class="settings-tx"><b>백업 가져오기</b><small>저장해 둔 파일에서 기록을 불러와요</small></span>
+        <span class="settings-arrow">›</span>
+      </button>
+      <button class="settings-item settings-danger" id="settingsLeaveBtn" onclick="settingsOpenLeave()" style="display:none">
+        <span class="settings-ic">🚪</span>
+        <span class="settings-tx"><b>그룹 나가기</b><small>내 기록·기도노트를 모두 지우고 나가요</small></span>
+        <span class="settings-arrow">›</span>
+      </button>
+    </div>
+    <div class="settings-about">🌿 Grateful <span id="settingsVersion">v3.25.0</span></div>
+    <button class="modal-btn-cancel" style="margin-top:12px;width:100%" onclick="closeSettingsModal()">닫기</button>
+  </div>
+</div>
+
+<!-- 날짜별 감사일기 삭제 확인 모달 -->
+<div class="modal-overlay" id="deleteDayModal" style="display:none" onclick="if(event.target===this)closeDeleteDayModal()">
+  <div class="modal-box">
+    <div style="font-size:36px;text-align:center;margin-bottom:12px">🗑</div>
+    <div class="modal-title" style="text-align:center">이 날의 기록을 지울까요?</div>
+    <div class="modal-sub" style="text-align:center" id="deleteDayMsg"></div>
+    <div class="modal-btn-row">
+      <button class="modal-btn-cancel" onclick="closeDeleteDayModal()">취소</button>
+      <button class="modal-btn-danger" id="deleteDayConfirmBtn" onclick="confirmDeleteHistDay()">삭제</button>
+    </div>
+  </div>
+</div>
+
 <!-- 테마 선택 모달 -->
 <div class="theme-modal-overlay" id="themePickerModal" style="display:none" onclick="onThemeModalOverlayClick(event)">
   <div class="theme-modal-box">
@@ -205,8 +274,9 @@
         </div>
       </div>
       <div class="theme-ai-result" id="themeAiResult">
-        <div class="theme-ai-result-title">✦ AI 추천 이유</div>
+        <div class="theme-ai-result-title">✦ 스마트 추천</div>
         <div id="themeAiResultText"></div>
+        <button class="theme-ai-apply" id="themeAiApplyBtn" onclick="applySmartRecommendation()">이 추천으로 꾸미기</button>
       </div>
     </div>
 
@@ -273,20 +343,24 @@
 <!-- 헤더 -->
 <div class="header">
   <!-- 앱 이름 -->
-  <div class="app-name"><span class="app-name-leaf">🌿</span> Grateful <span class="version-badge" id="headerVersion">v3.24.1</span></div>
-  <!-- 날짜 + 테마버튼 행 -->
+  <div class="app-name"><span class="app-name-leaf">🌿</span> Grateful <span class="version-badge" id="headerVersion">v3.25.0</span></div>
+  <!-- 날짜 + 스마트 추천 버튼 행 -->
   <div class="header-top">
     <div class="today-date" id="headerDate"></div>
     <div class="header-right">
-      <button class="ai-theme-btn" id="aiThemeBtn" onclick="recommendTheme()" title="AI 눈 편한 테마 추천"><span class="ai-sparkle">✦</span></button>
+      <button class="ai-theme-btn" id="aiThemeBtn" onclick="recommendTheme()" title="스마트 테마 추천 (오늘 기록·기분·시간대 분석)" aria-label="스마트 테마 추천"><span class="ai-sparkle">✦</span></button>
     </div>
   </div>
-  <!-- 연속뱃지 + 프로필 행 -->
+  <!-- 연속뱃지 + 꾸미기·설정·프로필 행 -->
   <div class="header-date-row">
     <div class="streak-badge" id="streakBadge">🔥 0일 연속</div>
-    <button class="profile-btn" id="profileBtn" onclick="openProfileModal()" title="프로필 변경">
-      <span class="profile-initial" id="profileInitial">?</span>
-    </button>
+    <div class="header-tools">
+      <button class="hdr-tool-btn" id="themePickerBtn" onclick="showThemePicker()" title="테마·글꼴·배경 꾸미기" aria-label="테마 꾸미기"><span class="hdr-tool-ic">🎨</span>꾸미기</button>
+      <button class="hdr-tool-btn" id="settingsBtn" onclick="openSettingsModal()" title="설정" aria-label="설정"><span class="hdr-tool-ic">⚙️</span>설정</button>
+      <button class="profile-btn" id="profileBtn" onclick="openProfileModal()" title="프로필 변경">
+        <span class="profile-initial" id="profileInitial">?</span>
+      </button>
+    </div>
   </div>
   <div class="tabs">
     <button class="tab-btn active" onclick="setView('write')">오늘</button>
