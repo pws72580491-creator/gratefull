@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.vercel.gratefull.twa",
+      "sha256_cert_fingerprints": [
+        "E7:16:B1:8C:9F:7A:57:2C:A4:45:39:27:AA:75:FA:58:F7:6E:D7:B7:BE:7D:1F:9E:BA:CB:D6:68:4E:4F:B1:62"
+      ]
+    }
+  }
+]
