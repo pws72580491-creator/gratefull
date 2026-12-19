@@ -713,12 +713,18 @@
     opacity: 0.28;
   }
 
-  /* header-top: 날짜 + ✦ 버튼만 */
+  /* header-top: 날짜 + (연속뱃지·꾸미기·설정·프로필) — 좁은 화면은 두 줄, 640px 이상은 한 줄 */
   .header-top {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-bottom: 6px;
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+    gap: 8px 10px; margin-bottom: 12px;
   }
-  .header-right { display: flex; align-items: center; gap: 9px; }
+  .header-right {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 9px; flex: 1 1 100%; min-width: 0;
+  }
+  @media (min-width: 640px) {
+    .header-right { flex: 0 0 auto; }
+  }
 
   .app-name {
     font-family: 'DM Serif Display', Georgia, serif;
@@ -734,11 +740,6 @@
     filter: drop-shadow(0 1px 3px var(--terra-glow));
   }
 
-  /* 날짜 + 뱃지/프로필 행 */
-  .header-date-row {
-    display: flex; justify-content: space-between; align-items: center;
-    margin-bottom: 12px;
-  }
   .today-date {
     font-family: 'DM Serif Display', Georgia, serif;
     font-size: 22px; font-weight: 500; color: var(--ink); line-height: 1.2;
@@ -776,19 +777,6 @@
   .theme-btn:active { transform: scale(0.85) rotate(20deg); }
   .theme-btn:hover { box-shadow: var(--shadow-md); border-color: var(--terra-light); }
 
-  /* AI 테마 추천 버튼 */
-  @keyframes aiGlow {
-    0%, 100% { box-shadow: 0 0 0 0 var(--terra-glow), var(--shadow-sm); }
-    50% { box-shadow: 0 0 0 5px var(--terra-glow), var(--shadow-md); }
-  }
-  @keyframes sparkleRotate {
-    0% { transform: rotate(0deg) scale(1); }
-    25% { transform: rotate(15deg) scale(1.15); }
-    50% { transform: rotate(-10deg) scale(1.1); }
-    75% { transform: rotate(8deg) scale(1.05); }
-    100% { transform: rotate(0deg) scale(1); }
-  }
-
   /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
      프로필 버튼 (헤더)
   ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ */
@@ -809,25 +797,33 @@
     color: var(--terra); line-height: 1;
     white-space: nowrap;
   }
-  .ai-theme-btn {
-    background: linear-gradient(135deg, var(--terra), var(--gold));
-    border: none; border-radius: 50%;
-    width: 38px; height: 38px; display: flex; align-items: center; justify-content: center;
-    font-size: 15px; cursor: pointer; color: #fff; font-weight: 700;
+  /* 스마트 테마 추천 진입 버튼 (꾸미기 모달 안) */
+  .theme-ai-box { margin-bottom: 14px; }
+  .theme-ai-trigger {
+    width: 100%; display: flex; align-items: center; gap: 11px; text-align: left;
+    padding: 10px 13px; border-radius: 18px;
+    background: linear-gradient(135deg, var(--terra-xlight), var(--surface));
+    border: 1.5px solid var(--terra-light);
+    cursor: pointer; font-family: 'DM Sans', sans-serif; color: var(--ink);
+    transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+    box-shadow: var(--shadow-xs);
+  }
+  .theme-ai-trigger:hover { border-color: var(--terra); }
+  .theme-ai-trigger:active { transform: scale(0.97); background: var(--surface-pressed); }
+  .theme-ai-trigger-ic {
+    width: 36px; height: 36px; flex-shrink: 0; border-radius: 12px;
+    display: flex; align-items: center; justify-content: center; font-size: 17px;
+    color: #fff; background: linear-gradient(135deg, var(--terra), var(--gold));
     box-shadow: var(--shadow-sm), 0 0 0 2px var(--terra-xlight);
-    transition: all 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
-    flex-shrink: 0; position: relative; overflow: hidden;
-    animation: aiGlow 3s ease-in-out infinite;
-    letter-spacing: 0;
   }
-  .ai-theme-btn:hover { transform: scale(1.08); }
-  .ai-theme-btn:active { transform: scale(0.88); }
-  .ai-theme-btn .ai-sparkle {
-    display: inline-block;
-    animation: sparkleRotate 2.5s ease-in-out infinite;
-    font-style: normal;
+  .theme-ai-trigger-tx { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .theme-ai-trigger-tx b {
+    font-size: 13px; font-weight: 700; color: var(--terra); letter-spacing: -0.1px; line-height: 1.35;
   }
-  .ai-theme-btn.loading .ai-sparkle { animation: spin 0.7s linear infinite; }
+  .theme-ai-trigger-tx small {
+    font-size: 10.5px; color: var(--ink-faint); line-height: 1.45; word-break: keep-all;
+  }
+  .theme-ai-trigger.loading .theme-ai-trigger-ic { animation: spin 0.7s linear infinite; }
 
   /* 테마 선택 모달 */
   .theme-modal-overlay {
@@ -838,6 +834,7 @@
   }
   .theme-modal-box {
     width: 100%; max-width: 520px;
+    max-height: 92vh; overflow-y: auto; -webkit-overflow-scrolling: touch;
     background: var(--card-bg);
     border-radius: 32px 32px 0 0;
     padding: 24px 20px max(32px, env(safe-area-inset-bottom));
@@ -892,7 +889,7 @@
   }
   .theme-swatch.active .theme-swatch-label { color: var(--terra); }
   .theme-ai-result {
-    margin-top: 4px; padding: 14px 16px;
+    margin-top: 8px; padding: 14px 16px;
     background: var(--surface); border: 1px solid var(--border);
     border-radius: 18px; font-family: 'DM Sans', sans-serif;
     font-size: 12.5px; color: var(--ink-mid); line-height: 1.7;

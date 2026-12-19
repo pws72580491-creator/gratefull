@@ -1,10 +1,12 @@
 // ══════════════════════════════════════════
 // 앱 버전
 // ══════════════════════════════════════════
-const APP_VERSION = "3.25.0";
+const APP_VERSION = "3.25.1";
 const APP_VER     = APP_VERSION; // sw.js APP_VER와 같은 표기 (호환용)
 const APP_BUILD   = "2026.12.19";
 const APP_CHANGELOG = [
+  "v3.25.1 — 헤더 ✦ 버튼을 🎨 꾸미기 모달 안으로 통합: '✨ 오늘 기분·기록에 맞는 테마 추천받기'",
+  "v3.25.1 — 날짜·연속뱃지·꾸미기·설정·프로필을 한 흐름으로 정리해 헤더 빈칸 제거 (좁은 화면 2줄 / 넓은 화면 1줄)",
   "상단 헤더에 ⚙️ 설정 추가 — 오프라인·비로그인에서도 리마인더·알림·PIN·백업·그룹 나가기 이용",
   "✦ 스마트 테마 추천 — 최근 기록·기분·시간대·키워드를 분석해 테마와 이유를 추천 (네트워크 요청 없음)",
   "🎨 꾸미기 버튼 분리 — 테마·글꼴·배경 패턴을 바로 선택",
@@ -713,7 +715,7 @@ function markRecommendedDecor(rec) {
 }
 
 function applySmartRecommendation() {
-  if (!_smartRec) { showToast("먼저 ✦ 스마트 추천을 눌러보세요"); return; }
+  if (!_smartRec) { showToast("먼저 ✨ 테마 추천을 받아보세요"); return; }
   const { theme, font, pattern } = _smartRec;
   localStorage.setItem("grateful-theme", theme);
   applyTheme(theme);
@@ -728,15 +730,19 @@ function applySmartRecommendation() {
 function recommendTheme() {
   if (aiThemeLoading) return; // 중복 탭 방지
   aiThemeLoading = true;
-  const btn = document.getElementById("aiThemeBtn");
+  const btn = document.getElementById("themeAiRecommendBtn");
   if (btn) btn.classList.add("loading");
 
   try {
-    const rec = getSmartThemeRecommendation(new Date());
+    // 꾸미기 모달 안에서 호출 — 닫혀 있으면 열고, 이미 열려 있으면 테마 탭으로 이동
+    const modal = document.getElementById("themePickerModal");
+    if (!modal || modal.style.display !== "flex") {
+      showThemePicker();
+    } else {
+      switchDecorTab("theme");
+    }
 
-    // 테마 선택기 열기 (테마 탭)
-    showThemePicker();
-    switchDecorTab("theme");
+    const rec = getSmartThemeRecommendation(new Date());
     _smartRec = rec;
 
     // 추천 결과 표시
