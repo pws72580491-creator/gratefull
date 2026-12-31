@@ -1873,7 +1873,11 @@ function shareGratitudeCard(dateKey) {
       a.href = url; a.download = `grateful-${dateKey}.png`;
       document.body.appendChild(a); a.click(); a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 3000);
-      showToast("카드 이미지를 저장했어요 🖼");
+      // 설치형 앱(네이티브 브리지 window.GFNative)에서는 bridge.js 가 카드 이미지 저장을 맡고,
+      // 실제 저장이 끝난 뒤 네이티브가 토스트를 띄운다. 일반 브라우저에서만 여기서 알린다.
+      if (!(window.GFNative && typeof window.GFNative.saveBase64File === "function")) {
+        showToast("카드 이미지를 저장했어요 🖼");
+      }
     };
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       navigator.share({ files: [file], title: "Grateful", text: `${formatDate(dateKey)}의 감사 기록` })
@@ -3200,7 +3204,11 @@ function exportData() {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
-  showToast("📦 기록을 내보냈어요!");
+  // 설치형 앱(네이티브 브리지 window.GFNative)에서는 bridge.js 가 클릭을 가로채 파일로 저장하고,
+  // 실제 저장이 끝난 뒤 네이티브가 토스트를 띄운다. 일반 브라우저에서만 여기서 알린다.
+  if (!(window.GFNative && typeof window.GFNative.saveTextFile === "function")) {
+    showToast("📦 기록을 내보냈어요!");
+  }
 }
 
 function importData() {
