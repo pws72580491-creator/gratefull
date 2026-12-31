@@ -13,7 +13,6 @@
   html.font-gowun-d   { --font-writing:'Gowun Dodum',sans-serif; --font-note:'Gowun Dodum',sans-serif; }
   html.font-gowun-b   { --font-writing:'Gowun Batang',serif; --font-note:'Gowun Batang',serif; }
   html.font-gaegu     { --font-writing:'Gaegu',cursive; --font-note:'Gaegu',cursive; }
-  html.font-sunflower { --font-writing:'Sunflower',sans-serif; --font-note:'Sunflower',sans-serif; }
 
   /* 배경 패턴 — html 레이어에 before 대신 body::before 사용 */
   html.bg-floral body::before,
@@ -110,7 +109,7 @@
     --ink:              #2a1f14;
     --ink-mid:          #4a3828;
     --ink-soft:         #7a6050;
-    --ink-faint:        #b09880;
+    --ink-faint:        #856a50;
     --ink-ghost:        #d8c8b8;
 
     /* 보더 & 서피스 */
@@ -155,7 +154,7 @@
     /* brown 앨리어스 */
     --brown:        #4a3828;
     --brown-light:  #7a6050;
-    --brown-faint:  #b09880;
+    --brown-faint:  #856a50;
   }
 
   /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -169,11 +168,11 @@
     background-color: #f2e3c6;
     --bg-base:#f2e3c6; --bg-warm:#ebd6b0; --bg-accent:#e2c89a;
     --bg-grad-start:#f5e8d0; --bg-grad-mid:#ecd8b4; --bg-grad-end:#e2c89a;
-    --terra:#a86830; --terra-dark:#8a5020; --terra-light:#c88c50;
+    --terra:#a2652e; --terra-dark:#8a5020; --terra-light:#c88c50;
     --terra-xlight:#f0d8b8; --terra-glow:rgba(168,104,48,0.18); --terra-glow-md:rgba(168,104,48,0.30);
     --gold:#a07830; --gold-light:#c09848; --gold-xlight:#e8d090;
     --ink:#1e1008; --ink-mid:#3c2410; --ink-soft:#6a4020;
-    --ink-faint:#a07848; --ink-ghost:#d0b888;
+    --ink-faint:#84592c; --ink-ghost:#d0b888;
     --border:#d8c090; --border-light:#e4d0a8;
     --surface:rgba(245,232,208,0.94); --surface-hover:rgba(236,220,192,0.97); --surface-pressed:rgba(224,204,172,0.98);
     --card-bg:rgba(248,238,218,0.96); --card-border:rgba(216,192,144,0.75);
@@ -186,7 +185,7 @@
     --shadow-card:0 1px 2px rgba(120,80,20,0.07), 0 4px 16px rgba(110,72,16,0.10), 0 10px 30px rgba(100,64,12,0.08);
     --accent-rose:#b87868; --accent-honey:#c09830;
     --h-note-border:#d0b888; --mood-bg:rgba(245,232,210,0.96); --mood-sel-bg:rgba(232,212,180,0.98);
-    --brown:#3c2410; --brown-light:#6a4020; --brown-faint:#a07848;
+    --brown:#3c2410; --brown-light:#6a4020; --brown-faint:#84592c;
   }
   /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
      iOS 클래식 화이트
@@ -197,11 +196,11 @@
     background-color: #f2f2f7;
     --bg-base:#f2f2f7; --bg-warm:#e5e5ea; --bg-accent:#d1d1d6;
     --bg-grad-start:#ffffff; --bg-grad-mid:#f9f9fb; --bg-grad-end:#f2f2f7;
-    --terra:#007AFF; --terra-dark:#0062d6; --terra-light:#4da3ff;
+    --terra:#0066e0; --terra-dark:#0062d6; --terra-light:#4da3ff;
     --terra-xlight:#e8f2ff; --terra-glow:rgba(0,122,255,0.14); --terra-glow-md:rgba(0,122,255,0.24);
     --gold:#5856d6; --gold-light:#7a79e0; --gold-xlight:#eeeeff;
     --ink:#000000; --ink-mid:#1c1c1e; --ink-soft:#48484a;
-    --ink-faint:#8e8e93; --ink-ghost:#c7c7cc;
+    --ink-faint:#68686d; --ink-ghost:#c7c7cc;
     --border:#c6c6c8; --border-light:#d1d1d6;
     --surface:rgba(255,255,255,0.97); --surface-hover:rgba(242,242,247,0.97); --surface-pressed:rgba(229,229,234,0.98);
     --card-bg:rgba(255,255,255,0.98); --card-border:rgba(198,198,200,0.6);
@@ -214,7 +213,7 @@
     --shadow-card:0 1px 2px rgba(0,0,0,0.05), 0 4px 16px rgba(0,0,0,0.07), 0 10px 30px rgba(0,0,0,0.05);
     --accent-rose:#ff3b30; --accent-honey:#ff9500;
     --h-note-border:#d1d1d6; --mood-bg:rgba(255,255,255,0.96); --mood-sel-bg:rgba(232,242,255,0.98);
-    --brown:#48484a; --brown-light:#8e8e93; --brown-faint:#c7c7cc;
+    --brown:#48484a; --brown-light:#6e6e73; --brown-faint:#68686d;
   }
 
 
@@ -230,8 +229,8 @@
     --terra:#4a7c59; --terra-dark:#355c42; --terra-light:#6fa080;
     --terra-xlight:#c8ddc8; --terra-glow:rgba(74,124,89,0.16); --terra-glow-md:rgba(74,124,89,0.28);
     --gold:#8a7c4a; --gold-light:#b0a06a; --gold-xlight:#e4ddb8;
-    --ink:#1a2418; --ink-mid:#304030; --ink-soft:#5a7060;
-    --ink-faint:#8aA890; --ink-ghost:#c4d4c0;
+    --ink:#1a2418; --ink-mid:#304030; --ink-soft:#556b5b;
+    --ink-faint:#4f6a58; --ink-ghost:#c4d4c0;
     --border:#c0ceB8; --border-light:#cdd9c4;
     --surface:rgba(242,244,238,0.94); --surface-hover:rgba(232,237,224,0.97); --surface-pressed:rgba(220,228,210,0.98);
     --card-bg:rgba(246,248,242,0.97); --card-border:rgba(192,206,184,0.70);
@@ -244,7 +243,7 @@
     --shadow-card:0 1px 2px rgba(40,70,40,0.06), 0 4px 16px rgba(36,64,36,0.09), 0 10px 30px rgba(30,58,30,0.07);
     --accent-rose:#8a9e78; --accent-honey:#a09050;
     --h-note-border:#c4d4c0; --mood-bg:rgba(242,244,240,0.96); --mood-sel-bg:rgba(220,234,214,0.98);
-    --brown:#304030; --brown-light:#5a7060; --brown-faint:#8aa890;
+    --brown:#304030; --brown-light:#556b5b; --brown-faint:#4f6a58;
   }
 
   /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -256,11 +255,11 @@
     background-color: #fae4cc;
     --bg-base:#fae4cc; --bg-warm:#f5d8ba; --bg-accent:#efcaa2;
     --bg-grad-start:#fef3e8; --bg-grad-mid:#fae4cc; --bg-grad-end:#f5d4b0;
-    --terra:#d4621a; --terra-dark:#b04e10; --terra-light:#e88840;
+    --terra:#c25510; --terra-dark:#b04e10; --terra-light:#e88840;
     --terra-xlight:#fde4cc; --terra-glow:rgba(212,98,26,0.18); --terra-glow-md:rgba(212,98,26,0.30);
     --gold:#c08020; --gold-light:#d8a040; --gold-xlight:#faeac8;
     --ink:#241408; --ink-mid:#442810; --ink-soft:#7a4c24;
-    --ink-faint:#b08050; --ink-ghost:#e4c8a0;
+    --ink-faint:#8a5a28; --ink-ghost:#e4c8a0;
     --border:#e8c898; --border-light:#f0d8b0;
     --surface:rgba(254,243,232,0.94); --surface-hover:rgba(250,232,212,0.97); --surface-pressed:rgba(244,218,192,0.98);
     --card-bg:rgba(255,248,240,0.97); --card-border:rgba(232,200,152,0.70);
@@ -273,7 +272,7 @@
     --shadow-card:0 1px 2px rgba(160,80,20,0.06), 0 4px 16px rgba(148,70,16,0.09), 0 10px 30px rgba(136,60,12,0.07);
     --accent-rose:#d46858; --accent-honey:#d49020;
     --h-note-border:#e4c8a0; --mood-bg:rgba(254,244,234,0.96); --mood-sel-bg:rgba(248,228,204,0.98);
-    --brown:#442810; --brown-light:#7a4c24; --brown-faint:#b08050;
+    --brown:#442810; --brown-light:#7a4c24; --brown-faint:#8a5a28;
   }
 
   /* ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

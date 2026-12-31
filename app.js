@@ -1,10 +1,11 @@
 // ══════════════════════════════════════════
 // 앱 버전
 // ══════════════════════════════════════════
-const APP_VERSION = "3.25.3";
+const APP_VERSION = "3.25.4";
 const APP_VER     = APP_VERSION; // sw.js APP_VER와 같은 표기 (호환용)
-const APP_BUILD   = "2026.12.19";
+const APP_BUILD   = "2026.12.31";
 const APP_CHANGELOG = [
+  "v3.25.4 — 검수 12건 수정: 새해 첫날 연간 리와인드·미저장 초안 보존·저장 칸 정렬·그룹 나가기 정리·주별 라벨 연도·캐시 헤더·피드 실시간 시계오차·오프라인 레거시 피드 정리·보조 글씨 대비·속성 이스케이프·죽은 코드 정리",
   "v3.25.3 — 그룹 피드 동기 수정·삭제: 공유한 날 감사일기를 고치거나 지우면 그룹 피드의 내 글도 함께 수정·삭제",
   "v3.25.2 — 전체 코드 검수: 기록 수정 덮어쓰기·공유 후 저장 불가·기도노트 유실·글꼴 차단·날짜 변경 등 버그 수정",
   "v3.25.1 — 헤더 ✦ 버튼을 🎨 꾸미기 모달 안으로 통합: '✨ 오늘 기분·기록에 맞는 테마 추천받기'",
@@ -103,7 +104,6 @@ let _feedToken       = 0;       // startFeedListener 중복 호출 시 늦게 �
 let feedEntries      = [];
 let feedLoading      = false;
 let sharedToday      = false;
-let _feedNewCount    = 0;
 // 피드 필터
 let feedAuthorFilter = "all";   // "all" | 닉네임
 let feedPeriodFilter = "week";   // "all" | "week" | "month" | "range"
@@ -138,6 +138,14 @@ function formatDate(str) {
 }
 function formatDateShort(str) {
   return new Date(str+"T00:00:00").toLocaleDateString("ko-KR",{month:"long",day:"numeric"});
+}
+// 주별 기간 라벨 — 해가 바뀌는 주(예: 12/27~1/2)는 끝 날짜에 연도를 붙여 어느 해인지 분명히 한다
+function formatWeekRangeLabel(startStr, endStr, withStartYear) {
+  const [sy, sm, sd] = startStr.split("-").map(Number);
+  const [ey, em, ed] = endStr.split("-").map(Number);
+  const startPart = withStartYear ? `${sy}년 ${sm}월 ${sd}일` : `${sm}월 ${sd}일`;
+  const endPart = (sy !== ey ? `${ey}년 ` : "") + `${em}월 ${ed}일`;
+  return `${startPart} ~ ${endPart}`;
 }
 
 
@@ -274,6 +282,22 @@ async function processSyncQueue() {
   try {
     for (const item of q) {
       try {
+        if (item.op === "remove-feed-date") {
+          // 오프라인이라 키를 몰랐던 예전 공유 글을 날짜·닉네임으로 찾아 지운다
+          const p = item.payload || {};
+          if (!p.date || !p.nick) continue;
+          const rootFeed = db.ref("grateful-feed");
+          const start = new Date(p.date + "T00:00:00").getTime();
+          const end   = start + 86400000 - 1;
+          const snap  = await rootFeed.orderByChild("timestamp").startAt(start).endAt(end).once("value");
+          const targets = [];
+          if (snap && typeof snap.forEach === "function") snap.forEach(ch => {
+            const v = ch.val() || {};
+            if (v.date === p.date && isMyFeedEntry(v, p.nick)) targets.push(ch.key);
+          });
+          for (const key of targets) await rootFeed.child(key).remove();
+          continue;
+        }
         const ref = db.ref(item.path);
         if (item.op === "remove") await ref.remove();
         else if (item.op === "update") await ref.update(item.payload); // 피드 글 수정 — 기존 필드·리액션 보존
@@ -328,14 +352,12 @@ async function loadHistoryFromCloud() {
     if (merged[today] && !saved && _untouched) { // 지금 입력 중인 내용이 있으면 덮어쓰지 않는다
       const raw = merged[today];
       state = {
-        gratitude: Array.isArray(raw.gratitude) && raw.gratitude.length > 0
-          ? [...raw.gratitude].concat([""])
-          : [""],
+        gratitude: buildTodayGratitude(raw.gratitude),
         mood: raw.mood ?? null,
         note: raw.note ?? "",
         tags: normalizeTags(raw.tags),
       };
-      if (state.gratitude.length > 5) state.gratitude = state.gratitude.slice(0, 5);
+      _todayBase = snapshotEntry(raw);
       saved = true;
     }
     setSyncStatus("synced");
@@ -425,18 +447,12 @@ function calcStreak() {
 // 테마 시스템 (라이트/다크/세피아/오로라/블루 나이트)
 // ══════════════════════════════════════════
 const THEME_META = {
-  light:       { bgColor: "#f9f5ef", dark: false, icon: "🌙",  label: "라이트" },
-  dark:        { bgColor: "#100a05", dark: true,  icon: "☀️",  label: "다크" },
   sepia:       { bgColor: "#f2e3c6", dark: false, icon: "🌅",  label: "웜 세피아" },
-  aurora:      { bgColor: "#050508", dark: true,  icon: "🌌",  label: "오로라 다크" },
-  blue:        { bgColor: "#0a0d14", dark: true,  icon: "🌃",  label: "블루 나이트" },
   "ios-white": { bgColor: "#f2f2f7", dark: false, icon: "☁️",  label: "iOS 화이트" },
   matcha:      { bgColor: "#e8ede0", dark: false, icon: "🍵",  label: "말차 그린" },
   sunset:      { bgColor: "#fae4cc", dark: false, icon: "🍊",  label: "선셋 오렌지" },
 };
 // THEMES 는 THEME_META 로 통합되어 제거됨
-
-const THEME_CLASSES = ["theme-sepia","theme-ios-white","theme-matcha","theme-sunset"];
 
 function getSystemDark() { return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
 
@@ -505,7 +521,7 @@ function initTheme() {
 // ══════════════════════════════════════════
 // 폰트 & 배경 패턴
 // ══════════════════════════════════════════
-const FONT_CLASSES = ["font-nanum-m","font-nanum-g","font-gowun-d","font-gowun-b","font-gaegu","font-sunflower"];
+const FONT_CLASSES = ["font-nanum-m","font-nanum-g","font-gowun-d","font-gowun-b","font-gaegu"];
 const PATTERN_CLASSES = ["bg-floral","bg-stars","bg-dots","bg-grid","bg-wave"];
 
 function applyFont(font) {
@@ -988,26 +1004,72 @@ function init() {
   scheduleReminder();
 }
 
+// 저장본 감사 항목 → 작성 화면 입력칸 배열 (빈 항목 제거, 끝에 빈 입력칸 1개, 최대 5칸)
+function buildTodayGratitude(arr) {
+  const items = (Array.isArray(arr) ? arr : [])
+    .map(g => (g == null ? "" : String(g)).trim())
+    .filter(Boolean);
+  if (items.length === 0) return [""];
+  if (items.length >= 5) return items.slice(0, 5);
+  return [...items, ""];
+}
+
+// 기록 하나를 비교용 스냅샷(빈 항목 제거·정렬된 태그)으로 변환
+const emptyTodaySnapshot = () => ({ gratitude: [], mood: null, note: "", tags: [] });
+function snapshotEntry(e) {
+  if (!e) return emptyTodaySnapshot();
+  return {
+    gratitude: (Array.isArray(e.gratitude) ? e.gratitude : []).map(g => (g == null ? "" : String(g)).trim()).filter(Boolean),
+    mood: e.mood ?? null,
+    note: (e.note || "").trim(),
+    tags: [...normalizeTags(e.tags)].sort(),
+  };
+}
+// 마지막으로 화면에 반영(또는 저장)된 오늘 기록 스냅샷 — 초안이 어느 필드를 고쳤는지 판단하는 기준
+let _todayBase = null;
+const todayStateSnapshot = () => snapshotEntry({ gratitude: state.gratitude, mood: state.mood, note: state.note, tags: state.tags });
+function hasUnsavedDraft() {
+  return !saved && !!(state.gratitude.some(g => (g || "").trim()) || (state.note || "").trim() || state.mood || (state.tags && state.tags.length));
+}
+
 // 오늘 날짜의 저장된 기록을 화면 상태(state)로 복원 (없으면 빈 상태)
 function restoreTodayState() {
   const raw = getHistory()[todayKey()];
   if (raw) {
     state = {
-      gratitude: Array.isArray(raw.gratitude) && raw.gratitude.length > 0
-        ? [...raw.gratitude].filter((g,i,arr) => g || i < arr.length - 1).concat([""])
-        : [""],
+      gratitude: buildTodayGratitude(raw.gratitude),
       mood: raw.mood ?? null,
       note: raw.note ?? "",
       tags: normalizeTags(raw.tags),
     };
-    // 최소 1개, 최대 5개 유지
-    if (state.gratitude.length === 0) state.gratitude = [""];
-    if (state.gratitude.length > 5)  state.gratitude = state.gratitude.slice(0, 5);
+    _todayBase = snapshotEntry(raw);
     saved = true;
   } else {
     state = { gratitude: [""], mood: null, note: "", tags: [] };
+    _todayBase = null;
     saved = false;
   }
+}
+
+// 기록 탭에서 오늘 기록을 고친 뒤 작성 탭 상태 반영:
+// 미저장 초안이 있으면 덮어쓰지 않고, 초안이 손대지 않은 필드만 기록 쪽 값으로 맞춘다 (초안 유실 방지)
+function applyHistoryEditToTodayState() {
+  if (!hasUnsavedDraft()) { restoreTodayState(); return; }
+  const raw = getHistory()[todayKey()];
+  if (!raw) return;
+  const next = snapshotEntry(raw);
+  const base = _todayBase || emptyTodaySnapshot();
+  const cur = todayStateSnapshot();
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  if (same(cur.note, base.note) && !same(cur.note, next.note)) state.note = next.note;
+  if (same(cur.mood, base.mood) && !same(cur.mood, next.mood)) state.mood = next.mood;
+  if (same(cur.tags, base.tags) && !same(cur.tags, next.tags)) state.tags = [...next.tags];
+  if (same(cur.gratitude, base.gratitude) && !same(cur.gratitude, next.gratitude)) {
+    state.gratitude = buildTodayGratitude(next.gratitude);
+  }
+  _todayBase = next;
+  // 초안이 실제로는 아무것도 바꾸지 않았고 기록과 같아졌다면 저장된 상태로 본다
+  if (same(todayStateSnapshot(), next)) saved = true;
 }
 
 // 앱을 켜 둔 채 자정이 지나면 어제 내용·날짜가 그대로 남던 문제 — 포그라운드 복귀 시 날짜 갱신
@@ -1015,11 +1077,15 @@ let _appDay = todayKey();
 function refreshIfDayChanged() {
   const t = todayKey();
   if (t === _appDay) return;
+  const prevDay = _appDay;
   _appDay = t;
   _streakCache = null;
+  // 해가 바뀌면 연간 리와인드 기준 연도도 새 해로 갱신
+  // (새 해 기록이 없으면 renderRewind가 기록이 있는 가장 최근 연도로 보여 준다)
+  if (prevDay.slice(0, 4) !== t.slice(0, 4)) rewindYear = new Date().getFullYear();
   // 아직 저장하지 않은 작성 중 내용이 있으면 유지(새 날짜로 저장됨), 아니면 오늘 기록으로 교체
   const hasDraft = !saved && (state.gratitude.some(Boolean) || state.note || state.mood);
-  if (!hasDraft) restoreTodayState();
+  if (!hasDraft) restoreTodayState(); else _todayBase = snapshotEntry(getHistory()[t]);
   sharedToday = getSharedKeys().includes(t);
   todayHints = HINT_POOL[new Date().getDay() % HINT_POOL.length];
   histEditMode = false;
@@ -1441,7 +1507,7 @@ function renderHistSearchResults() {
       `<div class="h-g-item"><span class="h-bullet">✦</span><span class="h-text">${escHtml(g)}</span></div>`
     ).join("");
     const noteRow = e.note ? `<div class="h-note">"${escHtml(e.note)}"</div>` : "";
-    return `<div class="card hist-search-card" onclick="jumpToDate('${k}')">
+    return `<div class="card hist-search-card" data-date="${escHtml(k)}" onclick="jumpToDate(this.dataset.date)">
       <div class="day-detail-header">
         <div class="day-detail-date">${formatDate(k)}</div>
         <span class="day-detail-mood">${moodEmoji}</span>
@@ -1541,7 +1607,8 @@ function renderDayDetail(h, dateKey) {
   if (histEditMode && histSelectedDate === dateKey) {
     const moodBtns = MOODS.map(m =>
       `<button class="mood-btn ${e.mood === m.label ? "selected" : ""}" style="flex:1;padding:7px 2px"
-        onclick="histEditMood('${dateKey}','${m.label}')">
+        data-date="${escHtml(dateKey)}" data-mood="${escHtml(m.label)}"
+        onclick="histEditMood(this.dataset.date, this.dataset.mood)">
         <span class="mood-emoji" style="font-size:18px">${m.emoji}</span>
         <span class="mood-label" style="font-size:9px">${m.label}</span>
       </button>`
@@ -1574,7 +1641,7 @@ function renderDayDetail(h, dateKey) {
         <div class="tag-row hist-edit-tags">${editTagChips}</div>
         <div class="card-label" style="margin:14px 0 4px">메모</div>
         ${noteTa}
-        <button class="edit-save-btn" onclick="saveHistEdit('${dateKey}')">✓ 수정 저장</button>
+        <button class="edit-save-btn" data-date="${escHtml(dateKey)}" onclick="saveHistEdit(this.dataset.date)">✓ 수정 저장</button>
       </div>`;
   }
 
@@ -1595,9 +1662,9 @@ function renderDayDetail(h, dateKey) {
         <div class="day-detail-date">${formatDate(dateKey)}</div>
         <div style="display:flex;align-items:center;gap:8px">
           <span class="day-detail-mood">${moodEmoji}</span>
-          <button class="edit-btn" onclick="shareGratitudeCard('${dateKey}')" title="카드로 공유">🖼</button>
-          <button class="edit-btn" onclick="startHistEdit('${dateKey}')">✏️ 수정</button>
-          <button class="edit-btn edit-btn-danger" id="histDeleteBtn" data-date="${dateKey}" onclick="askDeleteHistDay(this.dataset.date)" title="이 날 기록 삭제">🗑 삭제</button>
+          <button class="edit-btn" data-date="${escHtml(dateKey)}" onclick="shareGratitudeCard(this.dataset.date)" title="카드로 공유">🖼</button>
+          <button class="edit-btn" data-date="${escHtml(dateKey)}" onclick="startHistEdit(this.dataset.date)">✏️ 수정</button>
+          <button class="edit-btn edit-btn-danger" id="histDeleteBtn" data-date="${escHtml(dateKey)}" onclick="askDeleteHistDay(this.dataset.date)" title="이 날 기록 삭제">🗑 삭제</button>
         </div>
       </div>
       ${gRows}${noteRow}${tagBadges}
@@ -1634,7 +1701,7 @@ function histEditMood(dateKey, moodLabel) {
   syncDayToCloud(dateKey, h[dateKey]); // ✅ 수정: 클라우드 동기화
   // ✦ 그룹에 공유한 날이면 피드 글의 기분도 함께 수정
   diaryToastWithFeed("기분을 바꿨어요 ✦", syncFeedFromDiary(dateKey, h[dateKey], { moodOnly: true }));
-  if (dateKey === todayKey()) restoreTodayState(); // 작성 탭이 예전 값으로 덮어쓰지 않게
+  if (dateKey === todayKey()) applyHistoryEditToTodayState(); // 작성 탭이 예전 값으로 덮어쓰지 않게(미저장 초안은 보존)
   // 버튼 UI만 갱신
   document.querySelectorAll(".mood-btn").forEach(btn => {
     btn.classList.toggle("selected", btn.querySelector(".mood-label")?.textContent === h[dateKey].mood);
@@ -1656,10 +1723,9 @@ function saveHistEdit(dateKey) {
   syncDayToCloud(dateKey, h[dateKey]); // ✅ 수정: 클라우드 동기화
   // ✦ 그룹에 공유한 날이면 피드의 내 글도 같은 내용으로 수정
   const feedSync = syncFeedFromDiary(dateKey, h[dateKey]);
-  if (dateKey === todayKey()) restoreTodayState(); // 작성 탭이 예전 값으로 덮어쓰지 않게
+  if (dateKey === todayKey()) applyHistoryEditToTodayState(); // 작성 탭이 예전 값으로 덮어쓰지 않게(미저장 초안은 보존)
   updateStreak();
   histEditMode = false;
-  showToast("수정했어요 ✦");
   diaryToastWithFeed("수정했어요 ✦", feedSync);
   render();
 }
@@ -1815,7 +1881,7 @@ function renderWeekView(h, selDate) {
     weekDays.push(localDateStr(d));
   }
 
-  const weekLabel = `${formatDateShort(sunStr)} ~ ${formatDateShort(satStr)}`;
+  const weekLabel = formatWeekRangeLabel(sunStr, satStr, false);
 
   // 7일 버튼 스트립
   const strip = weekDays.map(k => {
@@ -1850,7 +1916,7 @@ function renderWeekView(h, selDate) {
             <span>${formatDate(k)}</span>
             <span style="display:flex;align-items:center;gap:8px">
               <span class="h-mood">${moodEmoji}</span>
-              <button class="hist-card-del" data-date="${k}" onclick="event.stopPropagation();askDeleteHistDay(this.dataset.date)" title="이 날 기록 삭제" aria-label="이 날 기록 삭제">🗑</button>
+              <button class="hist-card-del" data-date="${escHtml(k)}" onclick="event.stopPropagation();askDeleteHistDay(this.dataset.date)" title="이 날 기록 삭제" aria-label="이 날 기록 삭제">🗑</button>
             </span>
           </div>
           ${gRows}${noteRow}
@@ -1988,10 +2054,15 @@ function saveToday() {
   // ✅ 수정: 저장 직전 DOM에서 최신 값 동기화 (빠른 입력 후 즉시 저장 시 stale state 방지)
   const noteEl = document.getElementById("noteText");
   if (noteEl) state.note = noteEl.value.trim();
-  state.gratitude.forEach((_, i) => {
-    const ta = document.getElementById(`gtext${i}`);
-    if (ta) state.gratitude[i] = ta.value;
-  });
+  const tas = [...document.querySelectorAll(".g-textarea")];
+  if (tas.length === state.gratitude.length) {
+    state.gratitude = tas.map(t => t.value);
+  } else {
+    state.gratitude.forEach((_, i) => {
+      const ta = document.getElementById(`gtext${i}`);
+      if (ta) state.gratitude[i] = ta.value;
+    });
+  }
 
   // 빈 일기 저장 방지 — 감사 항목이 하나도 없으면 저장하지 않는다
   // (메모만 있는 기록은 기록 탭·연속일·클라우드 어디에도 나타나지 않아 '사라진 기록'이 되므로 막는다)
@@ -2001,16 +2072,19 @@ function saveToday() {
     return;
   }
 
-  // 공백만 있는 항목 제거 + 앞뒤 공백 정리 (마지막 빈 칸은 '추가 입력칸'으로 유지)
+  // 공백만 있는 항목·중간에 비운 칸은 모두 제거하고 앞뒤 공백을 정리한다 (최대 5개)
+  // → 저장본과 화면 인덱스가 어긋나지 않게 빈 칸을 남기지 않는다
   const trimmed = state.gratitude
     .map(g => (g || "").trim())
-    .filter((g, i, arr) => g || i === arr.length - 1);
-  if (trimmed.length === 0) trimmed.push("");
+    .filter(Boolean)
+    .slice(0, 5);
 
   const h = getHistory();
   h[todayKey()] = { gratitude: trimmed, mood: state.mood, note: state.note, tags: state.tags, updatedAt: Date.now() };
   saveHistory(h);
-  state.gratitude = trimmed;
+  // 저장 직후 화면도 재실행 직후와 같은 규칙(끝에 빈 입력칸 1개, 최대 5칸)으로 맞춘다
+  state.gratitude = buildTodayGratitude(trimmed);
+  _todayBase = snapshotEntry(h[todayKey()]);
   saved = true;
   updateStreak();
   syncChallengeWithHistory();
@@ -2022,6 +2096,8 @@ function saveToday() {
   notifyTodayRecorded(todayKey()); // SW 백그라운드 알림이 '오늘 기록함'을 알 수 있게 날짜 메타 전달
   // 버튼 상태는 updateActionBtn()에서 통합 처리
 
+  // 입력칸·점 개수를 state와 일치시킨다 (저장 직후와 재실행 후 화면이 같도록)
+  if (currentView === "write") render();
   spawnHearts();
   updateShareBtn(); // 저장 후 공유 버튼 즉시 갱신
 
@@ -2031,10 +2107,8 @@ function saveToday() {
   if (wasChecked) {
     const cStage = getCurrentStage(cState);
     const doneCount = (cState.checkins||[]).length;
-    showToast(`저장됨 ✦  챌린지 ${doneCount}/${cStage.days}일 체크!`);
     diaryToastWithFeed(`저장됨 ✦  챌린지 ${doneCount}/${cStage.days}일 체크!`, feedSync);
   } else {
-    showToast("저장했어요 ✦");
     diaryToastWithFeed("저장했어요 ✦", feedSync);
   }
 }
@@ -2119,14 +2193,22 @@ async function confirmLeaveGroup() {
     localStorage.removeItem(SYNC_QUEUE_KEY);
     localStorage.removeItem(DELETED_KEY);
     localStorage.removeItem(PRAYER_SEEN_KEY);
+    // 챌린지 진행(체크인·단계 이력)도 함께 비우고 오늘부터 새로 시작한다
+    // (남겨 두면 새 이름으로 다시 시작해도 이전 체크인·이력이 이어진다)
+    localStorage.removeItem("grateful-challenge");
+    ensureChallengeStarted();
 
     // 메모리에 남아 있던 오늘 기록·화면 상태도 초기화 (나간 뒤 예전 내용이 다시 보이거나 저장되지 않게)
     state = { gratitude: [""], mood: null, note: "", tags: [] };
     saved = false;
+    _todayBase = null;
     histEditMode = false;
     histSearchQuery = "";
     histSelectedDate = todayKey();
     _streakCache = null;
+    rewindYear = new Date().getFullYear();
+    updateStreak(); // 헤더 연속일 배지 즉시 갱신
+    syncChallengeWithHistory();
     notifyTodayRecorded("");
     if (btn) { btn.disabled = false; btn.textContent = "나가기"; } // 다음에 모달을 열 때 '처리 중…'으로 굳어 있지 않게
     closeLeaveModal();
@@ -2221,11 +2303,6 @@ function renderNotifBtn() {
 // ══════════════════════════════════════════
 let _deferredInstallPrompt = null; // Android beforeinstallprompt 이벤트
 let _isPwaInstalled = false;
-
-// SVG 아이콘 (192, 512 두 사이즈)
-const _PWA_ICON_192 = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='44' fill='%23f9f5ef'/%3E%3Ctext x='96' y='136' text-anchor='middle' font-size='110'%3E🌿%3C/text%3E%3C/svg%3E";
-const _PWA_ICON_512 = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='116' fill='%23f9f5ef'/%3E%3Ctext x='256' y='360' text-anchor='middle' font-size='300'%3E🌿%3C/text%3E%3C/svg%3E";
-const _PWA_ICON_MASK = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' fill='%23f9f5ef'/%3E%3Ctext x='256' y='360' text-anchor='middle' font-size='300'%3E🌿%3C/text%3E%3C/svg%3E";
 
 function injectPwaManifest() {
   // 정적 manifest.json 사용 (GitHub Pages PWA 설치 호환)
@@ -2360,19 +2437,14 @@ function _showIosGuide() {
 
 // 테마에 맞춰 theme-color 메타 업데이트
 function _updatePwaThemeColor() {
-  const colors = {
-    sepia: '#f2e3c6', 'ios-white': '#f2f2f7', matcha: '#e8ede0', sunset: '#fae4cc',
-    light: '#f9f5ef', dark: '#100a05', aurora: '#050508', blue: '#0a0d14',
-  };
-  const cur = localStorage.getItem('grateful-theme') || 'sepia';
-  const color = colors[cur] || '#f9f5ef';
+  // 현재 선택 가능한 테마는 sepia · ios-white · matcha · sunset (그 외 값은 sepia로 정규화)
+  const raw = localStorage.getItem('grateful-theme') || 'sepia';
+  const cur = THEME_META[raw] ? raw : 'sepia';
+  const color = THEME_META[cur].bgColor;
   const meta = document.getElementById('metaThemeColor');
   if (meta) meta.content = color;
-  // apple-touch-icon 아이콘 배경도 테마 반영
-  const isDark = ['dark','aurora','blue'].includes(cur);
-  const iconBg = isDark ? '%23100a05' : '%23f9f5ef';
-  const iconEmoji = '🌿';
-  const iconSvg = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='${iconBg}'/%3E%3Ctext x='90' y='125' text-anchor='middle' font-size='100'%3E${iconEmoji}%3C/text%3E%3C/svg%3E`;
+  // apple-touch-icon 아이콘 배경 (선택 가능한 테마는 모두 밝은 테마)
+  const iconSvg = `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 180 180'%3E%3Crect width='180' height='180' rx='40' fill='%23f9f5ef'/%3E%3Ctext x='90' y='125' text-anchor='middle' font-size='100'%3E🌿%3C/text%3E%3C/svg%3E`;
   const appleIcon = document.getElementById('appleTouchIcon');
   if (appleIcon) appleIcon.href = iconSvg;
 }
@@ -2945,8 +3017,24 @@ function renderChallenge() {
 // ══════════════════════════════════════════
 // 연간 리와인드
 // ══════════════════════════════════════════
+// 기록이 있는 연도 목록 (최신순)
+function getRewindYears(h) {
+  const ys = new Set();
+  Object.keys(h || {}).forEach(k => {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(k) && h[k]?.gratitude?.some(Boolean)) ys.add(Number(k.slice(0, 4)));
+  });
+  return [...ys].sort((a, b) => b - a);
+}
+// 화면에 보여 줄 연도: 선택한 연도에 기록이 있으면 그 해, 없으면 기록이 있는 가장 최근 연도
+// (새해 첫날 올해 기록이 아직 없어도 전년도 리와인드를 보여 준다)
+function currentRewindYear(h) {
+  const years = getRewindYears(h);
+  if (years.includes(rewindYear)) return rewindYear;
+  return years.length ? years[0] : new Date().getFullYear();
+}
 function renderRewind(h) {
-  const yr = rewindYear;
+  const years = getRewindYears(h);
+  const yr = currentRewindYear(h);
   const yearStr = `${yr}-`;
   const yearDays = Object.keys(h).filter(k => k.startsWith(yearStr) && h[k]?.gratitude?.some(Boolean));
 
@@ -2980,15 +3068,16 @@ function renderRewind(h) {
     </div>`;
   }).join("");
 
-  // 연도 선택 (앞뒤 이동)
-  const canPrev = Object.keys(h).some(k => k.startsWith(`${yr-1}-`));
-  const canNext = yr < new Date().getFullYear();
+  // 연도 선택 (기록이 있는 해로만 이동 — 버튼은 항상 보이게 두고 갈 곳이 없으면 비활성)
+  const prevYear = years.find(y => y < yr);
+  const nextYear = [...years].reverse().find(y => y > yr);
+  const navStyle = 'style="opacity:0.3;pointer-events:none"';
   const yearNav = `
     <div class="rewind-header">
       <div class="rewind-title">✦ ${yr}년 리와인드</div>
       <div style="display:flex;gap:5px">
-        <button class="rewind-year-btn" onclick="moveRewindYear(-1)" ${canPrev?"":'style="opacity:0.3;pointer-events:none"'}>‹ ${yr-1}</button>
-        ${canNext?`<button class="rewind-year-btn" onclick="moveRewindYear(1)">${yr+1} ›</button>`:""}
+        <button class="rewind-year-btn" ${prevYear===undefined?"disabled "+navStyle:`onclick="moveRewindYear(-1)"`}>‹ ${prevYear ?? yr-1}</button>
+        <button class="rewind-year-btn" ${nextYear===undefined?"disabled "+navStyle:`onclick="moveRewindYear(1)"`}>${nextYear ?? yr+1} ›</button>
       </div>
     </div>`;
 
@@ -3025,7 +3114,16 @@ function renderRewind(h) {
 }
 
 function moveRewindYear(delta) {
-  rewindYear += delta;
+  const h = getHistory();
+  const years = getRewindYears(h);
+  if (!years.length) return;
+  const cur = currentRewindYear(h);
+  // 기록이 있는 가장 가까운 해로만 이동한다 (기록 없는 해로 가서 섹션이 사라지는 것 방지)
+  const target = delta < 0
+    ? years.find(y => y < cur)
+    : [...years].reverse().find(y => y > cur);
+  if (target === undefined) return;
+  rewindYear = target;
   render();
 }
 
@@ -3082,12 +3180,14 @@ function importData() {
         const userNode = usersNode[encNick] || usersNode[Object.keys(usersNode)[0]];
         if (!userNode || !userNode.history) throw new Error("Firebase 내보내기에 history가 없어요.");
         for (const [date, entry] of Object.entries(userNode.history)) {
+          if (!isValidDateKey(date) || !entry || typeof entry !== "object") continue; // 날짜 형식이 아닌 키는 무시
           imported[date] = { ...entry, gratitude: normalizeGratitude(entry.gratitude) };
         }
       } else if (data.history) {
         // 앱 백업 형식: { history: "...(stringified)..." }
         const raw = JSON.parse(data.history);
         for (const [date, entry] of Object.entries(raw)) {
+          if (!isValidDateKey(date) || !entry || typeof entry !== "object") continue; // 날짜 형식이 아닌 키는 무시
           imported[date] = { ...entry, gratitude: normalizeGratitude(entry.gratitude) };
         }
       } else {
@@ -3131,7 +3231,15 @@ function importData() {
         try {
           const existingPrayer = JSON.parse(localStorage.getItem("grateful-prayer") || "{}");
           const importedPrayer = JSON.parse(data.prayer);
-          const mergedPrayer = { ...importedPrayer, ...existingPrayer };
+          // 안전한 id 형식의 기도만 가져온다 (DOM id·onclick 인자로 쓰이므로)
+          const safeImported = {};
+          if (importedPrayer && typeof importedPrayer === "object") {
+            for (const [id, p] of Object.entries(importedPrayer)) {
+              if (!isSafePrayerId(id) || !p || typeof p !== "object") continue;
+              safeImported[id] = { ...p, id };
+            }
+          }
+          const mergedPrayer = { ...safeImported, ...existingPrayer };
           localStorage.setItem("grateful-prayer", JSON.stringify(mergedPrayer));
         } catch(e) { /* 무시 */ }
       }
@@ -3187,6 +3295,18 @@ function escHtml(str) {
   return String(str)
     .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
     .replace(/"/g,"&quot;").replace(/'/g,"&#039;");
+}
+
+// 백업·외부 데이터의 날짜 키는 YYYY-MM-DD(실재 날짜)만 받는다 — 속성·핸들러에도 쓰이는 값이라 검증한다
+function isValidDateKey(k) {
+  if (typeof k !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(k)) return false;
+  const [y, m, d] = k.split("-").map(Number);
+  const dt = new Date(y, m - 1, d);
+  return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+}
+// 기도 id — DOM id·핸들러 인자에 쓰이므로 안전한 문자만 허용
+function isSafePrayerId(id) {
+  return typeof id === "string" && /^[A-Za-z0-9_-]{1,64}$/.test(id);
 }
 
 
@@ -3256,6 +3376,7 @@ async function loadPrayersFromCloud() {
     const merged = {};
     Object.keys(cloudPrayers).forEach(id => {
       const cp = cloudPrayers[id];
+      if (!isSafePrayerId(id) || !cp || typeof cp !== "object") return; // 안전하지 않은 id는 무시
       seen.add(id);
       merged[id] = (local[id] && vTs(local[id]) > vTs(cp)) ? local[id] : cp;
     });
@@ -3291,6 +3412,7 @@ function startPrayerListener() {
     const vTs = p => (p && (p.updatedAt || p.createdAt)) || 0;
     Object.keys(cloudPrayers).forEach(id => {
       const cp = cloudPrayers[id];
+      if (!isSafePrayerId(id) || !cp || typeof cp !== "object") return; // 안전하지 않은 id는 무시
       seen.add(id);
       if (!local[id] || vTs(cp) > vTs(local[id])) {
         merged[id] = cp; changed = true;
@@ -3338,9 +3460,11 @@ function cancelPrayerEdit() {
 }
 
 async function savePrayerEdit(id) {
-  const titleEl   = document.getElementById(`pedit-title-${id}`);
-  const contentEl = document.getElementById(`pedit-content-${id}`);
-  const catBtns   = document.querySelectorAll(`#pedit-cats-${id} .prayer-cat-btn`);
+  // 수정 중인 카드 안에서만 값을 읽는다 (id를 DOM id로 쓰지 않아 안전)
+  const card      = document.querySelector(".prayer-card.editing");
+  const titleEl   = card ? card.querySelector(".pedit-title") : null;
+  const contentEl = card ? card.querySelector(".pedit-content") : null;
+  const catBtns   = card ? card.querySelectorAll(".prayer-edit-cats .prayer-cat-btn") : [];
 
   const title   = (titleEl?.value || "").trim();
   const content = (contentEl?.value || "").trim();
@@ -3562,9 +3686,7 @@ function renderPrayer() {
   let weekNavHtml = "";
   if (prayerPeriodFilter === "week") {
     const range = getPrayerWeekRange(prayerWeekOffset);
-    const [sy, sm, sd] = range.start.split("-").map(Number);
-    const [ey, em, ed] = range.end.split("-").map(Number);
-    const weekLabel = `${sy}년 ${sm}월 ${sd}일 ~ ${em}월 ${ed}일`;
+    const weekLabel = formatWeekRangeLabel(range.start, range.end, true);
     const canNext = prayerWeekOffset < 0;
     weekNavHtml = `
       <div class="prayer-week-nav">
@@ -3610,17 +3732,17 @@ function renderPrayer() {
           'onclick="this.closest(\'.prayer-edit-cats\').querySelectorAll(\'.prayer-cat-btn\').forEach(b=>b.classList.remove(\'sel\')); this.classList.add(\'sel\')">' + c + '</button>'
         ).join("");
         return `
-          <div class="prayer-card editing">
+          <div class="prayer-card editing" data-id="${escHtml(p.id)}">
             <div class="prayer-form-label" style="margin-bottom:8px">기도 제목 수정</div>
-            <div class="prayer-edit-cats prayer-cat-row" id="pedit-cats-${p.id}" style="margin-bottom:10px">
+            <div class="prayer-edit-cats prayer-cat-row" style="margin-bottom:10px">
               ${catRow}
             </div>
-            <input class="prayer-input" id="pedit-title-${p.id}" type="text"
+            <input class="prayer-input pedit-title" type="text"
               value="${escHtml(p.title)}" maxlength="60" placeholder="기도 제목" />
-            <textarea class="prayer-textarea" id="pedit-content-${p.id}" rows="3"
+            <textarea class="prayer-textarea pedit-content" rows="3"
               placeholder="구체적인 기도 내용 (선택)">${escHtml(p.content || "")}</textarea>
             <div style="display:flex;gap:8px;margin-top:4px">
-              <button class="prayer-add-btn" style="flex:1" onclick="savePrayerEdit('${p.id}')">✓ 저장</button>
+              <button class="prayer-add-btn" style="flex:1" data-id="${escHtml(p.id)}" onclick="savePrayerEdit(this.dataset.id)">✓ 저장</button>
               <button class="prayer-del-btn" style="padding:12px 18px;border-radius:14px" onclick="cancelPrayerEdit()">취소</button>
             </div>
           </div>`;
@@ -3629,18 +3751,19 @@ function renderPrayer() {
       // ── 일반 보기 모드 ──
       const contentHtml = p.content
         ? `<div class="prayer-card-content">${escHtml(p.content)}</div>` : "";
+      const pidAttr = escHtml(p.id);
       const footer = p.answered
         ? `<div class="prayer-card-footer">
             <span class="prayer-answered-tag">✅ 응답받음 · ${p.answeredAt ? formatDateShort(localDateStr(new Date(p.answeredAt))) : ""}</span>
-            <button class="prayer-del-btn" onclick="deletePrayer('${p.id}')">삭제</button>
+            <button class="prayer-del-btn" data-id="${pidAttr}" onclick="deletePrayer(this.dataset.id)">삭제</button>
           </div>`
         : `<div class="prayer-card-footer">
-            <button class="prayer-answered-btn" onclick="markAnswered('${p.id}')">✅ 응답됨</button>
-            <button class="prayer-del-btn" onclick="editPrayer('${p.id}')">✏️ 수정</button>
-            <button class="prayer-del-btn" onclick="deletePrayer('${p.id}')">삭제</button>
+            <button class="prayer-answered-btn" data-id="${pidAttr}" onclick="markAnswered(this.dataset.id)">✅ 응답됨</button>
+            <button class="prayer-del-btn" data-id="${pidAttr}" onclick="editPrayer(this.dataset.id)">✏️ 수정</button>
+            <button class="prayer-del-btn" data-id="${pidAttr}" onclick="deletePrayer(this.dataset.id)">삭제</button>
           </div>`;
       return `
-        <div class="prayer-card ${p.answered?"answered":""}">
+        <div class="prayer-card ${p.answered?"answered":""}" data-id="${pidAttr}">
           <div class="prayer-card-top">
             <span class="prayer-card-cat">${escHtml(p.category)}</span>
             <span class="prayer-card-date">${dateStr}</span>
@@ -3875,6 +3998,7 @@ async function syncFeedFromDiary(dateKey, entry, opts) {
 async function removeFeedPostsForDate(dateKey) {
   const myNick = getNickname();
   const keys = new Set();
+  const wasShared = !!(dateKey && getSharedKeys().includes(dateKey));
   if (dateKey) {
     const known = getSharedFeedKey(dateKey);
     if (known) keys.add(known);
@@ -3891,6 +4015,13 @@ async function removeFeedPostsForDate(dateKey) {
     removeSharedFeedKey(dateKey);
     removeSharedKey(dateKey);
     if (dateKey === todayKey()) sharedToday = false;
+  }
+  // 공유했던 날인데 키를 찾지 못했다면(오프라인 등) 온라인 복귀 시 날짜로 찾아 지우도록 큐에 남긴다
+  // → 예전 방식으로 공유한 날을 오프라인에서 지워도 피드 글만 버려지는 일이 없다
+  let queuedByDate = false;
+  if (keys.size === 0 && wasShared && dateKey && myNick) {
+    enqueueSync("grateful-feed-date/" + dateKey, { date: dateKey, nick: myNick }, "remove-feed-date");
+    queuedByDate = true;
   }
   const removed = [];
   for (const key of keys) {
@@ -3911,13 +4042,14 @@ async function removeFeedPostsForDate(dateKey) {
     feedEntries = feedEntries.filter(e => !keys.has(e.id));
     if (currentView === "feed") render();
   }
-  return { status: removed.length ? "removed" : (keys.size ? "queued" : "none"), removed: removed };
+  return { status: removed.length ? "removed" : ((keys.size || queuedByDate) ? "queued" : "none"), removed: removed };
 }
 
 // 저장/수정 토스트에 피드 반영 결과를 자연스럽게 덧붙인다
 let _diaryToastSeq = 0;
 function diaryToastWithFeed(baseMsg, promise) {
   const seq = ++_diaryToastSeq;
+  showToast(baseMsg); // 기본 토스트는 바로 보여 주고, 피드에 반영되면 같은 문구에 덧붙여 다시 알린다
   Promise.resolve(promise).then(res => {
     if (seq !== _diaryToastSeq || !res) return;
     if (res.status === "updated") showToast(`${baseMsg} · 그룹 피드도 함께 수정됐어요`);
@@ -3965,7 +4097,9 @@ function startFeedListener() {
     if (currentView === "feed") render();
 
     // 이후 실시간 신규 항목 감지 (child_added) — once 완료 후 등록해야 중복 방지
-    feedAddedQuery = feedRef.orderByChild("timestamp").startAt(Date.now() - 1000);
+    // 초기 로드와 같은 기간·건수 창으로 구독한다. Date.now()-1000처럼 기기 시계로 자르면
+    // 기기 시계가 느릴 때 그만큼 새 글을 놓치므로, 이미 받은 글은 id 중복 검사로 건너뛴다.
+    feedAddedQuery = feedRef.orderByChild("timestamp").startAt(since).limitToLast(50);
     feedListener = feedAddedQuery.on("child_added", snap => {
       const entry = { id: snap.key, ...snap.val() };
       if (feedEntries.find(e => e.id === entry.id)) return; // 중복 스킵
@@ -3976,7 +4110,6 @@ function startFeedListener() {
       const myNick = getNickname();
       const isMyPost = entry.origNick === myNick || (!entry.anon && entry.nickname === myNick);
       if (!isMyPost) {
-        _feedNewCount++;
         const dot = document.getElementById("feedDot");
         if (dot) dot.style.display = "inline-block";
       }
@@ -4172,7 +4305,6 @@ const MOOD_EMOJI = { "좋음":"😊","평온":"😌","행복":"🥰","힘듦":"�
 
 function renderFeed() {
   // 빨간 점 제거
-  _feedNewCount = 0;
   const dot = document.getElementById("feedDot");
   if (dot) dot.style.display = "none";
 
@@ -4289,9 +4421,7 @@ function renderFeed() {
   let feedWeekNavHtml = "";
   if (feedPeriodFilter === "week") {
     const range = getFeedWeekRange(feedWeekOffset);
-    const [sy, sm, sd] = range.start.split("-").map(Number);
-    const [ey, em, ed] = range.end.split("-").map(Number);
-    const weekLabel = `${sy}년 ${sm}월 ${sd}일 ~ ${em}월 ${ed}일`;
+    const weekLabel = formatWeekRangeLabel(range.start, range.end, true);
     const canNext = feedWeekOffset < 0;
     feedWeekNavHtml = `
       <div class="prayer-week-nav">
@@ -4529,6 +4659,7 @@ async function confirmDeleteHistDay() {
     // 오늘 기록을 지웠다면 화면 상태·챌린지 체크인·SW 메타도 비운다
     if (dateKey === todayKey()) {
       state = { gratitude: [""], mood: null, note: "", tags: [] };
+      _todayBase = null;
       saved = false;
       notifyTodayRecorded("");
       const cs = getChallengeState();
