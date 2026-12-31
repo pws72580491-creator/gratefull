@@ -83,6 +83,16 @@
 
 ---
 
+### v3.25.5 · 2026.12.31 (감사 내용·메모 입력칸 자동 높이 확장)
+
+- 🐛 **감사 내용 입력칸이 두 줄을 넘으면 내용이 잘려 보이던 문제** — 오늘 탭(`.g-textarea`)과 기록 탭 수정 화면(`.hist-edit-ta`)의 감사 항목 입력칸이 `rows="2"` 고정 높이라 세 줄 이상 적으면 마지막 줄들이 칸 안에 가려졌다. 이제 내용이 길어지면 입력칸이 아래로 자동으로 늘어나 **입력 중·저장 후·앱을 다시 열었을 때·기록 수정을 열었을 때 모두 내용 전체가 보인다**
+- 🐛 **한 줄 메모(`.note-textarea`)** 와 기도 내용(`.prayer-textarea`) 입력칸도 같은 자동 높이 확장을 적용
+- 🎨 입력칸 CSS: `overflow-y: hidden; box-sizing: border-box;` — 기본 2줄(기도 3줄) 높이·모양은 그대로 두고 길어질 때만 늘어남
+- 🎨 **읽기 화면 확인**: 기록 탭 상세(`.h-text`·`.h-note`), 피드(`.feed-item`·`.feed-item-new`·`.feed-note`), 공유 선택 목록(`.share-item-text`)에는 내용을 자르는 `line-clamp`/`max-height`가 없음을 확인했고, 줄바꿈을 그대로 살리는 `white-space: pre-wrap` 과 긴 단어 줄바꿈(`overflow-wrap: anywhere`)을 보강
+- 🔖 버전 표기 `v3.25.5` (`index.html`, `app.js`, `sw.js` 캐시 `grateful-v3.25.5`, `README.md`)
+
+---
+
 ### v3.25.4 · 2026.12.31 (전체 검수 12건 수정)
 
 **🟡 보통**

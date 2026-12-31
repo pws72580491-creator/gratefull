@@ -1,10 +1,11 @@
 // ══════════════════════════════════════════
 // 앱 버전
 // ══════════════════════════════════════════
-const APP_VERSION = "3.25.4";
+const APP_VERSION = "3.25.5";
 const APP_VER     = APP_VERSION; // sw.js APP_VER와 같은 표기 (호환용)
 const APP_BUILD   = "2026.12.31";
 const APP_CHANGELOG = [
+  "v3.25.5 — 감사 내용·메모 입력칸 자동 높이 확장: 두 줄을 넘어도 내용이 잘리지 않고 전부 보이게 (오늘·기록 수정·읽기 화면)",
   "v3.25.4 — 검수 12건 수정: 새해 첫날 연간 리와인드·미저장 초안 보존·저장 칸 정렬·그룹 나가기 정리·주별 라벨 연도·캐시 헤더·피드 실시간 시계오차·오프라인 레거시 피드 정리·보조 글씨 대비·속성 이스케이프·죽은 코드 정리",
   "v3.25.3 — 그룹 피드 동기 수정·삭제: 공유한 날 감사일기를 고치거나 지우면 그룹 피드의 내 글도 함께 수정·삭제",
   "v3.25.2 — 전체 코드 검수: 기록 수정 덮어쓰기·공유 후 저장 불가·기도노트 유실·글꼴 차단·날짜 변경 등 버그 수정",
@@ -918,6 +919,30 @@ function showToast(msg, duration) {
 }
 
 // ══════════════════════════════════════════
+// 입력칸 자동 높이 확장 (v3.25.5)
+// ══════════════════════════════════════════
+// 감사 내용(.g-textarea)·메모(.note-textarea)·기도 내용(.prayer-textarea) 입력칸은
+// rows 로 기본 높이가 고정돼 두 줄을 넘는 내용이 스크롤에 가려졌다.
+// 내용 길이에 맞춰 높이를 다시 재어, 입력 중·저장 후 재렌더·기록 수정 열기·복원 어느 경우에도
+// 전체 줄이 그대로 보이게 한다.
+function autoResizeTextarea(el) {
+  if (!el) return;
+  try {
+    el.style.height = "auto";
+    const next = el.scrollHeight;
+    if (next > 0) el.style.height = next + "px";
+  } catch (_) {}
+}
+
+function autoResizeTextareas(root) {
+  try {
+    const scope = (root && typeof root.querySelectorAll === "function") ? root : document;
+    scope.querySelectorAll("textarea.g-textarea, textarea.note-textarea, textarea.prayer-textarea")
+      .forEach(autoResizeTextarea);
+  } catch (_) {}
+}
+
+// ══════════════════════════════════════════
 // ══════════════════════════════════════════
 // Firebase 클라우드 동기화 시작 (firebaseReady=true 확인 후 호출)
 function _startCloudSync() {
@@ -988,6 +1013,20 @@ function init() {
   // 데이터 가져오기 파일 선택 이벤트
   const importInput = document.getElementById("importFileInput");
   if (importInput) importInput.addEventListener("change", importData);
+
+  // v3.25.5: 모든 텍스트 입력칸은 입력할 때마다 높이를 다시 잰다 (오늘·기록 수정·기도 입력 공통)
+  document.addEventListener("input", (e) => {
+    const t = e.target;
+    if (t && t.tagName === "TEXTAREA") autoResizeTextarea(t);
+  });
+  // 화면 폭이 바뀌면(회전·창 크기) 줄바꿈이 달라지므로 다시 잰다
+  window.addEventListener("resize", () => autoResizeTextareas());
+  // 웹폰트가 늦게 도착해 줄 높이가 바뀌면 저장된 긴 내용도 다시 맞춘다
+  try {
+    if (document.fonts && document.fonts.ready && typeof document.fonts.ready.then === "function") {
+      document.fonts.ready.then(() => autoResizeTextareas()).catch(() => {});
+    }
+  } catch (_) {}
 
   updateStreak();
   ensureChallengeStarted(); // ← 챌린지 자동 시작 (7일부터)
@@ -1144,6 +1183,7 @@ function render() {
       _footer.innerHTML = `Grateful <span>v${APP_VERSION}</span> · ${APP_BUILD}<br>Made with 🌿 for a more thankful day`;
       el.appendChild(_footer);
       attachListeners();
+      autoResizeTextareas(el); // v3.25.5: 저장된 긴 감사 내용·메모가 처음부터 전부 보이게
       updateSwipeHints();
       if (currentView === 'write') updateShareBtn();
       if (currentView === 'history') drawMoodChart();
@@ -1152,6 +1192,7 @@ function render() {
       // exit class 제거 후 enter → requestAnimationFrame으로 repaint 보장
       el.classList.remove("view-exit");
       requestAnimationFrame(() => {
+        autoResizeTextareas(el);
         el.classList.add("view-enter");
       });
     }, 40);
@@ -2002,6 +2043,7 @@ function attachListeners() {
     const ta = document.getElementById(`gtext${i}`);
     if (!ta) return;
     ta.addEventListener("input", () => {
+      autoResizeTextarea(ta); // v3.25.5: 두 줄을 넘어도 입력 중인 내용 전체가 보이게
       state.gratitude[i] = ta.value;
       saved = false;
       const num = document.getElementById(`gnum${i}`);
@@ -2014,9 +2056,12 @@ function attachListeners() {
   });
   const noteEl = document.getElementById("noteText");
   if (noteEl) noteEl.addEventListener("input", () => {
+    autoResizeTextarea(noteEl); // v3.25.5
     state.note = noteEl.value.trim(); saved = false;
     updateActionBtn();
   });
+  // v3.25.5: 렌더 직후(초기·탭 전환·저장 후·기록 수정 열기·복원) 모든 입력칸 높이를 내용에 맞춘다
+  autoResizeTextareas();
 }
 
 // ══════════════════════════════════════════
